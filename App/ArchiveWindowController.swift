@@ -155,6 +155,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private var quickLookCache: [String: URL] = [:]
 
     private var passphrase: String?
+    private var archiveHasEncryptedEntries = false
+    private var archiveIsMetadataEncrypted = false
+    private var didPromptMetadataPassword = false
     private var allRootNodes: [ArchiveNode] = []
     private var displayedRootNodes: [ArchiveNode] = []
     private var sortKey: SortKey = .name
@@ -187,7 +190,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private let addButton = NSButton(title: ArchiveLocalization.isChinese ? "添加…" : "Add…", target: nil, action: nil)
     private let deleteButton = NSButton(title: ArchiveLocalization.isChinese ? "删除" : "Delete", target: nil, action: nil)
     private let saveButton = NSButton(title: ArchiveLocalization.isChinese ? "保存" : "Save", target: nil, action: nil)
-    private let passwordButton = NSButton(title: ArchiveLocalization.isChinese ? "输入密码" : "Password", target: nil, action: nil)
+    private let encryptionButton = NSButton(title: ArchiveLocalization.isChinese ? "加密设置" : "Encryption", target: nil, action: nil)
     private let searchField = NSSearchField()
 
     private let scrollView = NSScrollView()
@@ -202,7 +205,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private let emptyContainer = NSView()
     private let emptyIconView = NSImageView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
-    private let emptyPasswordButton = NSButton(title: ArchiveLocalization.isChinese ? "输入密码解锁" : "Unlock with Password", target: nil, action: nil)
 
     private let previewOverlay = NSView()
     private let previewTopBar = NSVisualEffectView()
@@ -354,13 +356,14 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         saveButton.target = self
         saveButton.action = #selector(saveChangesAction)
 
-        passwordButton.translatesAutoresizingMaskIntoConstraints = false
-        passwordButton.bezelStyle = .rounded
-        passwordButton.controlSize = .large
-        passwordButton.font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
-        passwordButton.isHidden = true
-        passwordButton.target = self
-        passwordButton.action = #selector(promptPasswordAction)
+        encryptionButton.translatesAutoresizingMaskIntoConstraints = false
+        encryptionButton.bezelStyle = .rounded
+        encryptionButton.controlSize = .large
+        encryptionButton.font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
+        encryptionButton.isHidden = !isZip
+        encryptionButton.isEnabled = false
+        encryptionButton.target = self
+        encryptionButton.action = #selector(encryptionSettingsAction(_:))
 
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.placeholderString = ArchiveLocalization.isChinese ? "搜索压缩包内容…" : "Filter archive…"
@@ -369,7 +372,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         topBar.addSubview(addButton)
         topBar.addSubview(deleteButton)
         topBar.addSubview(saveButton)
-        topBar.addSubview(passwordButton)
+        topBar.addSubview(encryptionButton)
         topBar.addSubview(searchField)
         root.addSubview(topBar)
         root.addSubview(topDivider)
@@ -569,30 +572,19 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         emptyLabel.textColor = NeoColors.primaryText
         emptyLabel.alignment = .center
 
-        emptyPasswordButton.translatesAutoresizingMaskIntoConstraints = false
-        emptyPasswordButton.bezelStyle = .rounded
-        emptyPasswordButton.controlSize = .large
-        emptyPasswordButton.isHidden = true
-        emptyPasswordButton.target = self
-        emptyPasswordButton.action = #selector(promptPasswordAction)
-
         emptyContainer.addSubview(emptyIconView)
         emptyContainer.addSubview(emptyLabel)
-        emptyContainer.addSubview(emptyPasswordButton)
         root.addSubview(emptyContainer)
 
         NSLayoutConstraint.activate([
             emptyIconView.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
-            emptyIconView.centerYAnchor.constraint(equalTo: emptyContainer.centerYAnchor, constant: -32),
+            emptyIconView.centerYAnchor.constraint(equalTo: emptyContainer.centerYAnchor, constant: -24),
             emptyIconView.widthAnchor.constraint(equalToConstant: 44),
             emptyIconView.heightAnchor.constraint(equalToConstant: 44),
 
             emptyLabel.topAnchor.constraint(equalTo: emptyIconView.bottomAnchor, constant: 12),
             emptyLabel.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
-            emptyLabel.widthAnchor.constraint(lessThanOrEqualTo: emptyContainer.widthAnchor, constant: -80),
-
-            emptyPasswordButton.topAnchor.constraint(equalTo: emptyLabel.bottomAnchor, constant: 14),
-            emptyPasswordButton.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor)
+            emptyLabel.widthAnchor.constraint(lessThanOrEqualTo: emptyContainer.widthAnchor, constant: -80)
         ])
     }
 
@@ -661,9 +653,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             saveButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             saveButton.widthAnchor.constraint(equalToConstant: 108),
 
-            passwordButton.leadingAnchor.constraint(equalTo: saveButton.trailingAnchor, constant: 8),
-            passwordButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            passwordButton.widthAnchor.constraint(equalToConstant: 108),
+            encryptionButton.trailingAnchor.constraint(equalTo: searchField.leadingAnchor, constant: -8),
+            encryptionButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            encryptionButton.widthAnchor.constraint(equalToConstant: 108),
 
             searchField.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -10),
             searchField.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
@@ -753,17 +745,22 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     private func applyResult(_ result: ArchiveParseResult) {
-        passwordButton.isHidden = !result.hasEncryptedEntries && !result.isMetadataEncrypted
+        archiveHasEncryptedEntries = result.hasEncryptedEntries
+        archiveIsMetadataEncrypted = result.isMetadataEncrypted
+        encryptionButton.isEnabled = ArchiveEngine.isZipArchive(url: archiveURL) && !result.rootNodes.isEmpty
 
         if result.rootNodes.isEmpty {
             scrollView.isHidden = true
             statusBar.isHidden = true
             emptyContainer.isHidden = false
-            emptyPasswordButton.isHidden = !result.isMetadataEncrypted
 
             if result.isMetadataEncrypted {
                 emptyIconView.image = NSImage(systemSymbolName: "lock.doc", accessibilityDescription: nil)
                 emptyLabel.stringValue = ArchiveLocalization.encryptedArchive
+                if !didPromptMetadataPassword {
+                    didPromptMetadataPassword = true
+                    promptPasswordForMetadataUnlock()
+                }
             } else if let err = result.errorMessage, !err.isEmpty {
                 emptyIconView.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
                 emptyLabel.stringValue = err
@@ -916,22 +913,326 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     // MARK: - Password Prompt
 
-    @objc private func promptPasswordAction() {
-        let alert = NSAlert()
-        alert.messageText = ArchiveLocalization.isChinese ? "输入压缩包密码" : "Enter Archive Password"
-        alert.informativeText = archiveURL.lastPathComponent
-        alert.addButton(withTitle: ArchiveLocalization.isChinese ? "确定" : "OK")
-        alert.addButton(withTitle: ArchiveLocalization.isChinese ? "取消" : "Cancel")
+    private func currentPassphrase() -> String? {
+        if Thread.isMainThread { return passphrase }
+        var value: String?
+        DispatchQueue.main.sync { value = self.passphrase }
+        return value
+    }
 
-        let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        input.stringValue = passphrase ?? ""
-        alert.accessoryView = input
+    private func setVerifiedPassphrase(_ pwd: String) {
+        if Thread.isMainThread {
+            self.passphrase = pwd
+        } else {
+            DispatchQueue.main.sync {
+                self.passphrase = pwd
+            }
+        }
+    }
 
-        if let win = window {
-            alert.beginSheetModal(for: win) { response in
-                guard response == .alertFirstButtonReturn else { return }
-                self.passphrase = input.stringValue
+    private func promptAndStorePassphrase(reason: String? = nil) -> String? {
+        guard let verified = ArchivePasswordPrompter.promptAndVerify(
+            archiveURL: archiveURL,
+            window: window,
+            customReason: reason,
+            initialValue: nil
+        ) else {
+            return nil
+        }
+        setVerifiedPassphrase(verified)
+        return verified
+    }
+
+    private func runWithPassphraseRetry<T>(_ work: (String?) throws -> T) throws -> T {
+        let pwd = currentPassphrase()
+        do {
+            return try work(pwd)
+        } catch is ExtractionCancelledError {
+            throw ExtractionCancelledError()
+        } catch {
+            guard ArchiveEngine.isPasswordError(error) else { throw error }
+            let isCN = ArchiveLocalization.isChinese
+            let reason = (pwd?.isEmpty == false)
+                ? (isCN ? "密码错误，请重新输入。" : "Incorrect password. Please try again.")
+                : nil
+            guard let verified = promptAndStorePassphrase(reason: reason) else {
+                throw ExtractionCancelledError()
+            }
+            return try work(verified)
+        }
+    }
+
+    private func promptPasswordForMetadataUnlock() {
+        let url = archiveURL
+        let win = window
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let verified = ArchivePasswordPrompter.promptAndVerify(archiveURL: url, window: win) else { return }
+            DispatchQueue.main.async {
+                self.passphrase = verified
                 self.reloadArchive()
+            }
+        }
+    }
+
+    // MARK: - Change / Remove Password (ZIP)
+
+    private func ensureSavedBeforePasswordChange(then action: @escaping () -> Void) {
+        guard hasUnsavedChanges else {
+            action()
+            return
+        }
+        let isCN = ArchiveLocalization.isChinese
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = isCN ? "请先保存当前更改" : "Save Pending Changes First"
+        alert.informativeText = isCN
+            ? "修改或删除密码前需要先保存已添加或删除的文件。"
+            : "Pending additions or deletions must be saved before changing or removing the password."
+        alert.addButton(withTitle: isCN ? "保存并继续" : "Save & Continue")
+        alert.addButton(withTitle: isCN ? "取消" : "Cancel")
+        let run: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn else { return }
+            self.saveChanges { success in
+                if success { action() }
+            }
+        }
+        if let win = window {
+            alert.beginSheetModal(for: win, completionHandler: run)
+        } else {
+            run(alert.runModal())
+        }
+    }
+
+    private func promptNewPasswordDialog(isChanging: Bool) -> String? {
+        let isCN = ArchiveLocalization.isChinese
+        var errorText: String? = nil
+
+        while true {
+            var result: (confirmed: Bool, pwd: String, confirm: String) = (false, "", "")
+            let showBlock = {
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                alert.messageText = isChanging
+                    ? (isCN ? "修改压缩包密码" : "Change Archive Password")
+                    : (isCN ? "设置压缩包密码" : "Set Archive Password")
+                alert.informativeText = errorText ?? ""
+                alert.addButton(withTitle: isCN ? "确定" : "OK")
+                alert.addButton(withTitle: isCN ? "取消" : "Cancel")
+
+                let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 64))
+                let newField = NSSecureTextField(frame: NSRect(x: 0, y: 36, width: 300, height: 24))
+                newField.placeholderString = isCN ? "新密码" : "New password"
+                let confirmField = NSSecureTextField(frame: NSRect(x: 0, y: 4, width: 300, height: 24))
+                confirmField.placeholderString = isCN ? "确认新密码" : "Confirm new password"
+                container.addSubview(newField)
+                container.addSubview(confirmField)
+                alert.accessoryView = container
+                alert.window.initialFirstResponder = newField
+                NSApp.activate(ignoringOtherApps: true)
+
+                let resp = alert.runModal()
+                result = (resp == .alertFirstButtonReturn, newField.stringValue, confirmField.stringValue)
+            }
+            if Thread.isMainThread {
+                showBlock()
+            } else {
+                DispatchQueue.main.sync(execute: showBlock)
+            }
+
+            guard result.confirmed else { return nil }
+            if result.pwd.isEmpty {
+                errorText = isCN ? "新密码不能为空，请重新输入。" : "New password cannot be empty."
+                continue
+            }
+            if result.pwd != result.confirm {
+                errorText = isCN ? "两次输入的密码不一致，请重新输入。" : "Passwords do not match. Please try again."
+                continue
+            }
+            return result.pwd
+        }
+    }
+
+    @objc private func encryptionSettingsAction(_ sender: NSButton) {
+        guard ArchiveEngine.isZipArchive(url: archiveURL), !allRootNodes.isEmpty else { return }
+        let isCN = ArchiveLocalization.isChinese
+        let isEncrypted = archiveHasEncryptedEntries || archiveIsMetadataEncrypted
+        let menu = NSMenu()
+        if isEncrypted {
+            let changeItem = NSMenuItem(
+                title: isCN ? "修改密码…" : "Change Password…",
+                action: #selector(changePasswordAction(_:)),
+                keyEquivalent: ""
+            )
+            changeItem.target = self
+            menu.addItem(changeItem)
+
+            let removeItem = NSMenuItem(
+                title: isCN ? "删除密码…" : "Remove Password…",
+                action: #selector(removePasswordAction(_:)),
+                keyEquivalent: ""
+            )
+            removeItem.target = self
+            menu.addItem(removeItem)
+        } else {
+            let setItem = NSMenuItem(
+                title: isCN ? "设置密码…" : "Set Password…",
+                action: #selector(changePasswordAction(_:)),
+                keyEquivalent: ""
+            )
+            setItem.target = self
+            menu.addItem(setItem)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    @objc func changePasswordAction(_ sender: Any?) {
+        guard ArchiveEngine.isZipArchive(url: archiveURL), !allRootNodes.isEmpty else { return }
+        ensureSavedBeforePasswordChange {
+            self.performChangePassword()
+        }
+    }
+
+    private func performChangePassword() {
+        let zipURL = archiveURL
+        let isCurrentlyEncrypted = archiveHasEncryptedEntries || archiveIsMetadataEncrypted
+        let isCN = ArchiveLocalization.isChinese
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            var currentPwd: String? = nil
+            if isCurrentlyEncrypted {
+                let existing = self.currentPassphrase()
+                if let existing, !existing.isEmpty, ArchiveEngine.verifyPassphrase(archiveURL: zipURL, passphrase: existing) {
+                    currentPwd = existing
+                } else {
+                    guard let verified = self.promptAndStorePassphrase() else { return }
+                    currentPwd = verified
+                }
+            }
+
+            guard let newPwd = self.promptNewPasswordDialog(isChanging: isCurrentlyEncrypted) else { return }
+
+            DispatchQueue.main.async {
+                if let container = self.window?.contentView {
+                    let offset: CGFloat = self.statusBar.isHidden ? 24 : 62
+                    self.toastPresenter.show(
+                        message: isCN ? "正在更新密码…" : "Updating password…",
+                        in: container,
+                        bottomOffset: offset
+                    )
+                }
+            }
+
+            do {
+                try ArchiveEngine.updateZipPassword(
+                    zipURL: zipURL,
+                    currentPassphrase: currentPwd,
+                    newPassphrase: newPwd
+                )
+                DispatchQueue.main.async {
+                    self.passphrase = newPwd
+                    self.quickLookCache.removeAll()
+                    self.reloadArchive()
+                    if let container = self.window?.contentView {
+                        let offset: CGFloat = self.statusBar.isHidden ? 24 : 62
+                        let msg = isCurrentlyEncrypted
+                            ? (isCN ? "密码已修改" : "Password changed")
+                            : (isCN ? "密码已设置" : "Password set")
+                        self.toastPresenter.show(message: msg, in: container, bottomOffset: offset)
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.showErrorAlert(error)
+                }
+            }
+        }
+    }
+
+    @objc func removePasswordAction(_ sender: Any?) {
+        guard ArchiveEngine.isZipArchive(url: archiveURL),
+              archiveHasEncryptedEntries || archiveIsMetadataEncrypted,
+              !allRootNodes.isEmpty else { return }
+        ensureSavedBeforePasswordChange {
+            self.verifyAndConfirmRemovePassword()
+        }
+    }
+
+    private func verifyAndConfirmRemovePassword() {
+        let zipURL = archiveURL
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            var currentPwd: String? = self.currentPassphrase()
+            let validExisting = currentPwd.map { !$0.isEmpty && ArchiveEngine.verifyPassphrase(archiveURL: zipURL, passphrase: $0) } ?? false
+            if !validExisting {
+                guard let verified = self.promptAndStorePassphrase() else { return }
+                currentPwd = verified
+            }
+
+            DispatchQueue.main.async {
+                self.confirmAndRemovePassword(currentPassphrase: currentPwd)
+            }
+        }
+    }
+
+    private func confirmAndRemovePassword(currentPassphrase: String?) {
+        let isCN = ArchiveLocalization.isChinese
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = isCN
+            ? "确定要删除压缩包密码吗？"
+            : "Remove archive password?"
+        alert.informativeText = ""
+        alert.addButton(withTitle: isCN ? "删除密码" : "Remove Password")
+        alert.addButton(withTitle: isCN ? "取消" : "Cancel")
+
+        let handler: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn else { return }
+            self.executeRemovePassword(currentPassphrase: currentPassphrase)
+        }
+        if let win = window {
+            alert.beginSheetModal(for: win, completionHandler: handler)
+        } else {
+            handler(alert.runModal())
+        }
+    }
+
+    private func executeRemovePassword(currentPassphrase: String?) {
+        let zipURL = archiveURL
+        let isCN = ArchiveLocalization.isChinese
+
+        if let container = self.window?.contentView {
+            let offset: CGFloat = self.statusBar.isHidden ? 24 : 62
+            self.toastPresenter.show(
+                message: isCN ? "正在删除密码…" : "Removing password…",
+                in: container,
+                bottomOffset: offset
+            )
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try ArchiveEngine.updateZipPassword(
+                    zipURL: zipURL,
+                    currentPassphrase: currentPassphrase,
+                    newPassphrase: nil
+                )
+                DispatchQueue.main.async {
+                    self.passphrase = nil
+                    self.quickLookCache.removeAll()
+                    self.reloadArchive()
+                    if let container = self.window?.contentView {
+                        let offset: CGFloat = self.statusBar.isHidden ? 24 : 62
+                        self.toastPresenter.show(
+                            message: isCN ? "密码已删除" : "Password removed",
+                            in: container,
+                            bottomOffset: offset
+                        )
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.showErrorAlert(error)
+                }
             }
         }
     }
@@ -1034,12 +1335,38 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let zipURL = archiveURL
         let additions = pendingAdditions
         let deletions = pendingDeletions
+        let needsEncryptionPassword = !additions.isEmpty && (archiveHasEncryptedEntries || archiveIsMetadataEncrypted)
         saveButton.isEnabled = false
         saveButton.title = ArchiveLocalization.isChinese ? "保存中…" : "Saving…"
 
         DispatchQueue.global(qos: .userInitiated).async {
+            var effectivePassphrase = self.currentPassphrase()
+            if needsEncryptionPassword {
+                let validExisting = effectivePassphrase.map { !$0.isEmpty && ArchiveEngine.verifyPassphrase(archiveURL: zipURL, passphrase: $0) } ?? false
+                if !validExisting {
+                    let isCN = ArchiveLocalization.isChinese
+                    let reason = isCN
+                        ? "当前压缩包已加密，请输入原密码以加密新添加的文件。"
+                        : "This archive is encrypted. Enter its password so added files are also encrypted."
+                    guard let verified = self.promptAndStorePassphrase(reason: reason) else {
+                        DispatchQueue.main.async {
+                            self.saveButton.title = ArchiveLocalization.isChinese ? "保存" : "Save"
+                            self.saveButton.isEnabled = true
+                            completion?(false)
+                        }
+                        return
+                    }
+                    effectivePassphrase = verified
+                }
+            }
+
             do {
-                try ArchiveEngine.applyZipChanges(zipURL: zipURL, additions: additions, deletions: deletions)
+                try ArchiveEngine.applyZipChanges(
+                    zipURL: zipURL,
+                    additions: additions,
+                    deletions: deletions,
+                    passphrase: needsEncryptionPassword ? effectivePassphrase : nil
+                )
                 DispatchQueue.main.async {
                     self.pendingAdditions.removeAll()
                     self.pendingDeletions.removeAll()
@@ -1196,7 +1523,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         return outlineView.selectedRowIndexes.compactMap { outlineView.item(atRow: $0) as? ArchiveNode }
     }
 
-    private func extractToTemp(_ node: ArchiveNode) -> URL? {
+    private func extractToTemp(_ node: ArchiveNode) throws -> URL {
         let baseDir: URL
         if let existing = tempExtractionDir {
             baseDir = existing
@@ -1211,10 +1538,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         try? FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
         let dest = itemDir.appendingPathComponent(node.name)
         do {
-            try ArchiveEngine.extract(archiveURL: archiveURL, node: node, to: dest, passphrase: passphrase)
+            try runWithPassphraseRetry { pwd in
+                try ArchiveEngine.extract(archiveURL: self.archiveURL, node: node, to: dest, passphrase: pwd)
+            }
             return dest
         } catch {
-            return nil
+            try? FileManager.default.removeItem(at: dest)
+            throw error
         }
     }
 
@@ -1255,7 +1585,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let nodes = previewedNode.map { [$0] } ?? targetNodesForAction()
         guard !nodes.isEmpty else { return }
         DispatchQueue.global(qos: .userInitiated).async {
-            let urls = nodes.compactMap { self.extractToTemp($0) }
+            var urls: [URL] = []
+            for node in nodes {
+                do {
+                    urls.append(try self.extractToTemp(node))
+                } catch is ExtractionCancelledError {
+                    return
+                } catch {
+                    continue
+                }
+            }
             guard !urls.isEmpty else { return }
             DispatchQueue.main.async {
                 let pb = NSPasteboard.general
@@ -1295,13 +1634,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             var extractedAny = false
             do {
                 for node in selected {
-                    if try ArchiveEngine.extractNodeSmart(
-                        archiveURL: self.archiveURL,
-                        node: node,
-                        into: sameDir,
-                        passphrase: self.passphrase,
-                        onConflict: prompter.resolveConflict
-                    ) != nil {
+                    let extracted = try self.runWithPassphraseRetry { pwd in
+                        try ArchiveEngine.extractNodeSmart(
+                            archiveURL: self.archiveURL,
+                            node: node,
+                            into: sameDir,
+                            passphrase: pwd,
+                            onConflict: prompter.resolveConflict
+                        )
+                    }
+                    if extracted != nil {
                         extractedAny = true
                     }
                 }
@@ -1341,12 +1683,14 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let prompter = ExtractionConflictPrompter(window: self.window, allowMultiple: false)
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let extracted = try ArchiveEngine.extractAllSmart(
-                    archiveURL: self.archiveURL,
-                    into: sameDir,
-                    passphrase: self.passphrase,
-                    onConflict: prompter.resolveConflict
-                )
+                let extracted = try self.runWithPassphraseRetry { pwd in
+                    try ArchiveEngine.extractAllSmart(
+                        archiveURL: self.archiveURL,
+                        into: sameDir,
+                        passphrase: pwd,
+                        onConflict: prompter.resolveConflict
+                    )
+                }
                 DispatchQueue.main.async {
                     if extracted != nil {
                         self.showExtractedSuccess(on: self.extractAllButton, originalTitle: originalTitle) {
@@ -1387,13 +1731,15 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     for node in nodes {
-                        try ArchiveEngine.extractNodeSmart(
-                            archiveURL: self.archiveURL,
-                            node: node,
-                            into: destDir,
-                            passphrase: self.passphrase,
-                            onConflict: prompter.resolveConflict
-                        )
+                        _ = try self.runWithPassphraseRetry { pwd in
+                            try ArchiveEngine.extractNodeSmart(
+                                archiveURL: self.archiveURL,
+                                node: node,
+                                into: destDir,
+                                passphrase: pwd,
+                                onConflict: prompter.resolveConflict
+                            )
+                        }
                     }
                 } catch is ExtractionCancelledError {
                     // User cancelled
@@ -1421,13 +1767,15 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let prompter = ExtractionConflictPrompter(window: self.window, allowMultiple: false)
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let extracted = try ArchiveEngine.extractNodeSmart(
-                    archiveURL: self.archiveURL,
-                    node: node,
-                    into: sameDir,
-                    passphrase: self.passphrase,
-                    onConflict: prompter.resolveConflict
-                )
+                let extracted = try self.runWithPassphraseRetry { pwd in
+                    try ArchiveEngine.extractNodeSmart(
+                        archiveURL: self.archiveURL,
+                        node: node,
+                        into: sameDir,
+                        passphrase: pwd,
+                        onConflict: prompter.resolveConflict
+                    )
+                }
                 DispatchQueue.main.async {
                     if extracted != nil {
                         self.showExtractedSuccess(on: button, originalTitle: originalTitle) { true }
@@ -1475,16 +1823,17 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     private func openNodeWithDefaultApp(_ node: ArchiveNode) {
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let url = self.extractToTemp(node) else {
+            do {
+                let url = try self.extractToTemp(node)
                 DispatchQueue.main.async {
-                    self.showErrorAlert(NSError(domain: "NeoZip", code: 20, userInfo: [
-                        NSLocalizedDescriptionKey: ArchiveLocalization.isChinese ? "无法打开该文件（可能需要密码）" : "Unable to open file (password may be required)"
-                    ]))
+                    NSWorkspace.shared.open(url)
                 }
-                return
-            }
-            DispatchQueue.main.async {
-                NSWorkspace.shared.open(url)
+            } catch is ExtractionCancelledError {
+                // User cancelled password prompt; do not show an error alert
+            } catch {
+                DispatchQueue.main.async {
+                    self.showErrorAlert(error)
+                }
             }
         }
     }
@@ -1543,9 +1892,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 if let cached = self.quickLookCache[node.fullPath],
                    FileManager.default.fileExists(atPath: cached.path) {
                     urls.append(cached)
-                } else if let extracted = self.extractToTemp(node) {
-                    self.quickLookCache[node.fullPath] = extracted
-                    urls.append(extracted)
+                } else {
+                    do {
+                        let extracted = try self.extractToTemp(node)
+                        self.quickLookCache[node.fullPath] = extracted
+                        urls.append(extracted)
+                    } catch is ExtractionCancelledError {
+                        return
+                    } catch {
+                        continue
+                    }
                 }
             }
             guard !urls.isEmpty else { return }
@@ -1577,7 +1933,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         previewOverlay.isHidden = false
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let extracted = self.extractToTemp(node)
+            let extracted = try? self.extractToTemp(node)
             DispatchQueue.main.async {
                 guard self.previewedNode === node, !self.previewOverlay.isHidden else { return }
                 guard let url = extracted else {
@@ -1749,8 +2105,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     ? url
                     : ArchiveEngine.uniqueDestinationURL(in: dropDir, filename: node.name)
                 do {
-                    try ArchiveEngine.extract(archiveURL: archiveURL, node: node, to: targetURL, passphrase: passphrase)
+                    try runWithPassphraseRetry { pwd in
+                        try ArchiveEngine.extract(archiveURL: self.archiveURL, node: node, to: targetURL, passphrase: pwd)
+                    }
                     completionHandler(nil)
+                } catch is ExtractionCancelledError {
+                    try? fm.removeItem(at: targetURL)
+                    completionHandler(CocoaError(.userCancelled))
                 } catch {
                     try? fm.removeItem(at: targetURL)
                     completionHandler(error)
@@ -1759,7 +2120,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             case .replace:
                 let tempURL = dropDir.appendingPathComponent(".NeoZip-tmp-\(UUID().uuidString)")
                 do {
-                    try ArchiveEngine.extract(archiveURL: archiveURL, node: node, to: tempURL, passphrase: passphrase)
+                    try runWithPassphraseRetry { pwd in
+                        try ArchiveEngine.extract(archiveURL: self.archiveURL, node: node, to: tempURL, passphrase: pwd)
+                    }
                     if fm.fileExists(atPath: desiredURL.path) {
                         try fm.removeItem(at: desiredURL)
                     }
@@ -1771,6 +2134,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     } else {
                         completionHandler(nil)
                     }
+                } catch is ExtractionCancelledError {
+                    try? fm.removeItem(at: tempURL)
+                    completionHandler(CocoaError(.userCancelled))
                 } catch {
                     try? fm.removeItem(at: tempURL)
                     completionHandler(error)
@@ -1780,8 +2146,13 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
 
         do {
-            try ArchiveEngine.extract(archiveURL: archiveURL, node: node, to: url, passphrase: passphrase)
+            try runWithPassphraseRetry { pwd in
+                try ArchiveEngine.extract(archiveURL: self.archiveURL, node: node, to: url, passphrase: pwd)
+            }
             completionHandler(nil)
+        } catch is ExtractionCancelledError {
+            try? fm.removeItem(at: url)
+            completionHandler(CocoaError(.userCancelled))
         } catch {
             try? fm.removeItem(at: url)
             completionHandler(error)

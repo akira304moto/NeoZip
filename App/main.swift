@@ -390,7 +390,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } catch is ExtractionCancelledError {
                     break
                 } catch {
-                    failedArchives.append(archiveURL)
+                    if ArchiveEngine.isPasswordError(error) {
+                        if let pwd = ArchivePasswordPrompter.promptAndVerify(archiveURL: archiveURL, window: nil) {
+                            do {
+                                try ArchiveEngine.extractAllSmart(
+                                    archiveURL: archiveURL,
+                                    into: sameDir,
+                                    passphrase: pwd,
+                                    onConflict: prompter.resolveConflict
+                                )
+                            } catch is ExtractionCancelledError {
+                                break
+                            } catch {
+                                failedArchives.append(archiveURL)
+                            }
+                        }
+                    } else {
+                        failedArchives.append(archiveURL)
+                    }
                 }
             }
             DispatchQueue.main.async {

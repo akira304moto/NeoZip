@@ -369,7 +369,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
         NSLayoutConstraint.activate([
             emptyIconView.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
-            emptyIconView.centerYAnchor.constraint(equalTo: emptyContainer.centerYAnchor, constant: -20),
+            emptyIconView.centerYAnchor.constraint(equalTo: emptyContainer.centerYAnchor, constant: -24),
             emptyIconView.widthAnchor.constraint(equalToConstant: 40),
             emptyIconView.heightAnchor.constraint(equalToConstant: 40),
 
@@ -423,6 +423,29 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         previewOverlay.addSubview(previewDivider)
         previewOverlay.addSubview(previewContentHost)
         view.addSubview(previewOverlay)
+    }
+
+    private func containsEncryptedNode(_ nodes: [ArchiveNode]) -> Bool {
+        for node in nodes {
+            if node.isEncrypted || containsEncryptedNode(node.children) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func showEncryptedToast() {
+        let msg = ArchiveLocalization.isChinese
+            ? "已加密，请用 NeoZip 打开解密"
+            : "Encrypted — open with NeoZip to decrypt"
+        let offset: CGFloat = statusBar.isHidden ? 24 : 62
+        toastPresenter.show(
+            message: msg,
+            in: view,
+            bottomOffset: offset,
+            symbolName: "lock.fill",
+            tintColor: .systemOrange
+        )
     }
 
     private func layoutUI() {
@@ -517,7 +540,9 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
             if result.isMetadataEncrypted {
                 emptyIconView.image = NSImage(systemSymbolName: "lock.doc", accessibilityDescription: nil)
-                emptyLabel.stringValue = ArchiveLocalization.encryptedArchive
+                emptyLabel.stringValue = ArchiveLocalization.isChinese
+                    ? "文档已加密，快速查看扩展不支持输入密码。\n请点击右上角「使用 NeoZip 打开」或在访达中双击打开解密。"
+                    : "Archive is encrypted and cannot be unlocked in Quick Look.\nClick \"Open with NeoZip\" at top right or double-click in Finder to decrypt."
             } else if let err = result.errorMessage, !err.isEmpty {
                 emptyIconView.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
                 emptyLabel.stringValue = err
@@ -554,8 +579,14 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
     // MARK: - Inline File Preview
 
     private func showInlinePreview(for node: ArchiveNode) {
+        if node.isEncrypted {
+            showEncryptedToast()
+            return
+        }
+
         previewedNode = node
         previewTitleLabel.stringValue = node.name
+        previewExtractButton.isHidden = false
         previewContentHost.subviews.forEach { $0.removeFromSuperview() }
         scrollView.isHidden = true
         statusBar.isHidden = true
@@ -572,13 +603,18 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         ])
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let extractedURL = self.extractToTemp(node)
+            let (extractedURL, isPasswordErr) = self.extractToTempResult(node)
             DispatchQueue.main.async {
                 guard self.previewedNode === node, !self.previewOverlay.isHidden else { return }
+                if isPasswordErr {
+                    self.closeFilePreview()
+                    self.showEncryptedToast()
+                    return
+                }
                 self.previewContentHost.subviews.forEach { $0.removeFromSuperview() }
                 guard let fileURL = extractedURL else {
                     self.showUnsupportedPreview(
-                        message: ArchiveLocalization.isChinese ? "无法读取该文件（可能已加密）" : "Unable to read file (may be encrypted)"
+                        message: ArchiveLocalization.isChinese ? "无法读取该文件" : "Unable to read file"
                     )
                     return
                 }
@@ -706,6 +742,10 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
     @objc private func extractPreviewedNode() {
         guard let node = previewedNode else { return }
+        if containsEncryptedNode([node]) {
+            showEncryptedToast()
+            return
+        }
         extractNodes([node])
     }
 
@@ -721,8 +761,8 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         return selected.isEmpty ? rootNodes : selected
     }
 
-    private func extractToTemp(_ node: ArchiveNode) -> URL? {
-        guard let archiveURL = self.archiveURL else { return nil }
+    private func extractToTempResult(_ node: ArchiveNode) -> (url: URL?, isPasswordError: Bool) {
+        guard let archiveURL = self.archiveURL else { return (nil, false) }
         let baseDir: URL
         if let existing = tempExtractionDir {
             baseDir = existing
@@ -740,9 +780,10 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
         do {
             try ArchiveEngine.extract(archiveURL: archiveURL, node: node, to: destURL)
-            return destURL
+            return (destURL, false)
         } catch {
-            return nil
+            try? FileManager.default.removeItem(at: destURL)
+            return (nil, ArchiveEngine.isPasswordError(error) || node.isEncrypted)
         }
     }
 
@@ -753,10 +794,26 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
     @objc private func copySelectedItems(_ sender: Any?) {
         let nodes = previewedNode.map { [$0] } ?? targetNodesForAction()
         guard !nodes.isEmpty else { return }
+        if containsEncryptedNode(nodes) {
+            showEncryptedToast()
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async {
-            let urls = nodes.compactMap { self.extractToTemp($0) }
-            guard !urls.isEmpty else { return }
+            var urls: [URL] = []
+            var hitPasswordError = false
+            for node in nodes {
+                let res = self.extractToTempResult(node)
+                if let url = res.url {
+                    urls.append(url)
+                } else if res.isPasswordError {
+                    hitPasswordError = true
+                }
+            }
             DispatchQueue.main.async {
+                guard !urls.isEmpty else {
+                    if hitPasswordError { self.showEncryptedToast() }
+                    return
+                }
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 let items: [NSPasteboardItem] = urls.map { url in
@@ -782,6 +839,10 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
     private func extractNodes(_ nodes: [ArchiveNode], preferredDirectory: URL? = nil) {
         guard let archiveURL = self.archiveURL, !nodes.isEmpty else { return }
+        if containsEncryptedNode(nodes) {
+            showEncryptedToast()
+            return
+        }
 
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -799,15 +860,19 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
                 defer { if accessed { destDir.stopAccessingSecurityScopedResource() } }
                 do {
                     for node in nodes {
-                        try ArchiveEngine.extractNodeSmart(
+                        _ = try ArchiveEngine.extractNodeSmart(
                             archiveURL: archiveURL,
                             node: node,
                             into: destDir,
                             onConflict: prompter.resolveConflict
                         )
                     }
+                } catch is ExtractionCancelledError {
+                    // Cancelled
                 } catch {
-                    // Cancelled or failed
+                    if ArchiveEngine.isPasswordError(error) {
+                        DispatchQueue.main.async { self.showEncryptedToast() }
+                    }
                 }
             }
         }
@@ -872,6 +937,10 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         guard let archiveURL = self.archiveURL else { return }
         let selected = outlineView.selectedRowIndexes.compactMap { outlineView.item(atRow: $0) as? ArchiveNode }
         guard !selected.isEmpty else { return }
+        if containsEncryptedNode(selected) {
+            showEncryptedToast()
+            return
+        }
         let sameDir = archiveURL.deletingLastPathComponent()
         let originalTitle = ArchiveLocalization.isChinese ? "提取选中" : "Extract Selected"
 
@@ -885,12 +954,13 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
             var extractedAny = false
             do {
                 for node in selected {
-                    if try ArchiveEngine.extractNodeSmart(
+                    let extracted = try ArchiveEngine.extractNodeSmart(
                         archiveURL: archiveURL,
                         node: node,
                         into: sameDir,
                         onConflict: prompter.resolveConflict
-                    ) != nil {
+                    )
+                    if extracted != nil {
                         extractedAny = true
                     }
                 }
@@ -911,7 +981,11 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
             } catch {
                 DispatchQueue.main.async {
                     self.updateExtractButtonsForSelection()
-                    self.extractNodes(selected, preferredDirectory: sameDir)
+                    if ArchiveEngine.isPasswordError(error) {
+                        self.showEncryptedToast()
+                    } else {
+                        self.extractNodes(selected, preferredDirectory: sameDir)
+                    }
                 }
             }
         }
@@ -919,6 +993,10 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
     @objc private func extractAllDirectly(_ sender: Any?) {
         guard let archiveURL = self.archiveURL, !rootNodes.isEmpty else { return }
+        if containsEncryptedNode(rootNodes) {
+            showEncryptedToast()
+            return
+        }
         let sameDir = archiveURL.deletingLastPathComponent()
         let originalTitle = ArchiveLocalization.isChinese ? "全部提取" : "Extract All"
 
@@ -952,7 +1030,11 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
             } catch {
                 DispatchQueue.main.async {
                     self.updateExtractButtonsForSelection()
-                    self.extractNodes(self.rootNodes, preferredDirectory: sameDir)
+                    if ArchiveEngine.isPasswordError(error) {
+                        self.showEncryptedToast()
+                    } else {
+                        self.extractNodes(self.rootNodes, preferredDirectory: sameDir)
+                    }
                 }
             }
         }
@@ -960,6 +1042,10 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
     private func quickExtractNodeToSameDirectory(_ node: ArchiveNode, button: NSButton) {
         guard let archiveURL = self.archiveURL else { return }
+        if containsEncryptedNode([node]) {
+            showEncryptedToast()
+            return
+        }
         let sameDir = archiveURL.deletingLastPathComponent()
         let originalTitle = ArchiveLocalization.isChinese ? "提取" : "Extract"
         cancelButtonReset(for: button)
@@ -994,7 +1080,11 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
                 DispatchQueue.main.async {
                     button.title = originalTitle
                     button.isEnabled = true
-                    self.extractNodes([node], preferredDirectory: sameDir)
+                    if ArchiveEngine.isPasswordError(error) {
+                        self.showEncryptedToast()
+                    } else {
+                        self.extractNodes([node], preferredDirectory: sameDir)
+                    }
                 }
             }
         }

@@ -334,6 +334,87 @@ final class ExtractionConflictPrompter {
     }
 }
 
+final class ArchivePasswordPrompter {
+    static func prompt(
+        archiveName: String,
+        window: NSWindow? = nil,
+        reason: String? = nil,
+        initialValue: String? = nil
+    ) -> String? {
+        let showOnMain: () -> String? = {
+            let isCN = ArchiveLocalization.isChinese
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = isCN ? "输入压缩包密码" : "Enter Archive Password"
+            if window != nil {
+                alert.informativeText = reason ?? ""
+            } else if let reason, !reason.isEmpty {
+                alert.informativeText = "\(archiveName)\n\(reason)"
+            } else {
+                alert.informativeText = archiveName
+            }
+            alert.addButton(withTitle: isCN ? "确定" : "OK")
+            let cancelBtn = alert.addButton(withTitle: isCN ? "取消" : "Cancel")
+            cancelBtn.keyEquivalent = "\u{1b}"
+
+            let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+            input.placeholderString = isCN ? "密码" : "Password"
+            input.stringValue = initialValue ?? ""
+            alert.accessoryView = input
+            alert.layout()
+
+            NSApp.activate(ignoringOtherApps: true)
+            window?.makeKeyAndOrderFront(nil)
+            alert.window.initialFirstResponder = input
+            alert.window.makeFirstResponder(input)
+
+            let response = alert.runModal()
+            guard response == .alertFirstButtonReturn else { return nil }
+            return input.stringValue
+        }
+
+        if Thread.isMainThread {
+            return showOnMain()
+        }
+        var result: String?
+        DispatchQueue.main.sync {
+            result = showOnMain()
+        }
+        return result
+    }
+
+    static func promptAndVerify(
+        archiveURL: URL,
+        window: NSWindow? = nil,
+        customReason: String? = nil,
+        initialValue: String? = nil
+    ) -> String? {
+        let isCN = ArchiveLocalization.isChinese
+        var reason = customReason
+        var currentInitial = initialValue
+        while true {
+            guard let entered = prompt(
+                archiveName: archiveURL.lastPathComponent,
+                window: window,
+                reason: reason,
+                initialValue: currentInitial
+            ) else {
+                return nil
+            }
+            if entered.isEmpty {
+                reason = isCN ? "密码不能为空，请重新输入。" : "Password cannot be empty. Please try again."
+                currentInitial = ""
+                continue
+            }
+            if ArchiveEngine.verifyPassphrase(archiveURL: archiveURL, passphrase: entered) {
+                return entered
+            }
+            reason = isCN ? "密码错误，请重新输入。" : "Incorrect password. Please try again."
+            currentInitial = ""
+        }
+    }
+}
+
 enum ArchiveEngine {
     static let supportedExtensions: Set<String> = [
         // Standard archive formats
@@ -387,6 +468,58 @@ enum ArchiveEngine {
             }
         }
         return dir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
+    }
+
+    static func isPasswordError(_ error: Error) -> Bool {
+        let msg = error.localizedDescription.lowercased()
+        return msg.contains("passphrase")
+            || msg.contains("password")
+            || msg.contains("encrypt")
+            || msg.contains("密码")
+    }
+
+    static func verifyPassphrase(archiveURL: URL, passphrase: String) -> Bool {
+        let accessed = archiveURL.startAccessingSecurityScopedResource()
+        defer { if accessed { archiveURL.stopAccessingSecurityScopedResource() } }
+
+        guard let archive = archive_read_new() else { return false }
+        defer { archive_read_free(archive) }
+
+        archive_read_support_filter_all(archive)
+        archive_read_support_format_all(archive)
+        passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
+
+        let openResult = archiveURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
+        guard openResult == ARCHIVE_OK else { return false }
+
+        var entryPtr: OpaquePointer?
+        var sawAnyEntry = false
+        var buffer = [UInt8](repeating: 0, count: 4096)
+
+        while true {
+            let r = archive_read_next_header(archive, &entryPtr)
+            if r == ARCHIVE_EOF { break }
+            if r < ARCHIVE_WARN {
+                return false
+            }
+            guard let entry = entryPtr else { continue }
+            sawAnyEntry = true
+
+            let fileType = archive_entry_filetype(entry) & UInt32(AE_IFMT)
+            let isReg = (fileType == UInt32(AE_IFREG))
+            let isEnc = archive_entry_is_encrypted(entry) != 0
+            if isReg && isEnc {
+                let bytesRead = buffer.withUnsafeMutableBytes { rawBuf in
+                    archive_read_data(archive, rawBuf.baseAddress, rawBuf.count)
+                }
+                if bytesRead < 0 {
+                    return false
+                }
+                return true
+            }
+            archive_read_data_skip(archive)
+        }
+        return sawAnyEntry
     }
 
     // MARK: - Read
@@ -986,8 +1119,17 @@ enum ArchiveEngine {
     static func applyZipChanges(
         zipURL: URL,
         additions: [(sourceURL: URL, targetParentPath: String)],
-        deletions: [(fullPath: String, isDirectory: Bool)]
+        deletions: [(fullPath: String, isDirectory: Bool)],
+        passphrase: String? = nil
     ) throws {
+        let fm = FileManager.default
+        let originalCreationDate = (try? fm.attributesOfItem(atPath: zipURL.path))?[.creationDate] as? Date
+        defer {
+            if let originalCreationDate {
+                try? fm.setAttributes([.creationDate: originalCreationDate], ofItemAtPath: zipURL.path)
+            }
+        }
+
         // 1. Apply deletions first
         if !deletions.isEmpty {
             var targets: [String] = []
@@ -1011,7 +1153,6 @@ enum ArchiveEngine {
 
         // 2. Apply additions preserving targetParentPath (root or subfolder)
         if !additions.isEmpty {
-            let fm = FileManager.default
             let stageRoot = fm.temporaryDirectory.appendingPathComponent("NeoZip-Edit-\(UUID().uuidString)", isDirectory: true)
             try fm.createDirectory(at: stageRoot, withIntermediateDirectories: true)
             defer { try? fm.removeItem(at: stageRoot) }
@@ -1031,10 +1172,58 @@ enum ArchiveEngine {
                 relativeTargets.append(rel)
             }
 
-            var args = ["-r", "-q", zipURL.path]
+            var args = ["-r", "-q"]
+            if let passphrase, !passphrase.isEmpty {
+                args += ["-P", passphrase]
+            }
+            args.append(zipURL.path)
             args.append(contentsOf: relativeTargets)
             args += ["-x", "*.DS_Store", "*__MACOSX*", "*/._*"]
             try runTool("/usr/bin/zip", arguments: args, currentDirectory: stageRoot)
+        }
+    }
+
+    static func updateZipPassword(
+        zipURL: URL,
+        currentPassphrase: String?,
+        newPassphrase: String?
+    ) throws {
+        let accessed = zipURL.startAccessingSecurityScopedResource()
+        defer { if accessed { zipURL.stopAccessingSecurityScopedResource() } }
+
+        let fm = FileManager.default
+        let originalCreationDate = (try? fm.attributesOfItem(atPath: zipURL.path))?[.creationDate] as? Date
+        let stageDir = fm.temporaryDirectory.appendingPathComponent("NeoZip-Rekey-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: stageDir) }
+
+        try extractAll(archiveURL: zipURL, to: stageDir, passphrase: currentPassphrase)
+
+        let topItems = try fm.contentsOfDirectory(atPath: stageDir.path)
+            .filter { $0 != ".DS_Store" && $0 != "__MACOSX" }
+        guard !topItems.isEmpty else {
+            throw makeError(
+                ArchiveLocalization.isChinese ? "压缩包为空，无法修改密码" : "Archive is empty",
+                code: 11
+            )
+        }
+
+        let parentDir = zipURL.deletingLastPathComponent()
+        let tempZipURL = parentDir.appendingPathComponent(".NeoZip-rekey-\(UUID().uuidString).zip")
+        defer { try? fm.removeItem(at: tempZipURL) }
+
+        var args = ["-r", "-q", "-y", "-6"]
+        if let newPassphrase, !newPassphrase.isEmpty {
+            args += ["-P", newPassphrase]
+        }
+        args.append(tempZipURL.path)
+        args.append(contentsOf: topItems)
+        args += ["-x", "*.DS_Store", "*__MACOSX*", "*/._*"]
+
+        try runTool("/usr/bin/zip", arguments: args, currentDirectory: stageDir)
+        _ = try fm.replaceItemAt(zipURL, withItemAt: tempZipURL)
+        if let originalCreationDate {
+            try? fm.setAttributes([.creationDate: originalCreationDate], ofItemAtPath: zipURL.path)
         }
     }
 
@@ -1292,14 +1481,9 @@ final class NeoToastPresenter {
             effectView.layer?.borderWidth = 0.5
 
             iconView.translatesAutoresizingMaskIntoConstraints = false
-            if let img = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil) {
-                iconView.image = img.withSymbolConfiguration(
-                    NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-                )
-            }
-            iconView.contentTintColor = .systemGreen
             iconView.setContentHuggingPriority(.required, for: .horizontal)
             iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+            setIcon(symbolName: "checkmark.circle.fill", tintColor: .systemGreen)
 
             messageLabel.translatesAutoresizingMaskIntoConstraints = false
             messageLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
@@ -1336,6 +1520,15 @@ final class NeoToastPresenter {
 
         required init?(coder: NSCoder) { fatalError() }
 
+        func setIcon(symbolName: String, tintColor: NSColor) {
+            if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
+                iconView.image = img.withSymbolConfiguration(
+                    NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+                )
+            }
+            iconView.contentTintColor = tintColor
+        }
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidChangeEffectiveAppearance() {
@@ -1356,7 +1549,14 @@ final class NeoToastPresenter {
     private var bottomConstraint: NSLayoutConstraint?
     private var hideWorkItem: DispatchWorkItem?
 
-    func show(message: String, in container: NSView, bottomOffset: CGFloat = 62, duration: TimeInterval = 1.8) {
+    func show(
+        message: String,
+        in container: NSView,
+        bottomOffset: CGFloat = 62,
+        duration: TimeInterval = 1.8,
+        symbolName: String = "checkmark.circle.fill",
+        tintColor: NSColor = .systemGreen
+    ) {
         hideWorkItem?.cancel()
         hideWorkItem = nil
 
@@ -1390,6 +1590,7 @@ final class NeoToastPresenter {
         }
 
         container.addSubview(pill, positioned: .above, relativeTo: nil)
+        pill.setIcon(symbolName: symbolName, tintColor: tintColor)
         pill.messageLabel.stringValue = message
 
         if isNew || pill.alphaValue < 0.99 {
