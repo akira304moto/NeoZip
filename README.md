@@ -1,85 +1,89 @@
 # NeoZip
 
-[English](README_EN.md)
+English | [中文](README_ZH.md)
 
-**NeoZip** 是一款专为现代 macOS（macOS 13+）打造的轻量、原生压缩包浏览与管理工具。零第三方依赖，完全基于原生 **Swift + AppKit + QuickLookUI + FinderSync** 与系统自带的 `libarchive`、`/usr/bin/zip`、`/usr/bin/bsdtar` 构建，原生提供 **Quick Look 空格预览扩展**与**访达右键菜单扩展**。
+**NeoZip** is a lightweight, native archive browser and manager built for modern macOS (macOS 13+). With zero third-party dependencies, it is built with **Swift + AppKit + QuickLookUI + FinderSync** on top of system `libarchive`, `/usr/bin/zip`, and `/usr/bin/bsdtar`, with native **Quick Look** and **Finder context menu** extensions.
 
-## 核心特性
+## Features
 
-### 1. 原生压缩包浏览窗口
-- **树状目录浏览**：支持展开/折叠文件夹、按名称/修改日期/大小/种类排序、实时搜索过滤。
-- **高效单文件操作**：
-  - **双击打开**：仅提取当前文件到临时目录并用默认应用打开，无需解压整个压缩包。
-  - **空格快速查看**：调用系统原生 `QLPreviewPanel` 预览，支持上下方向键实时切换预览内容。
-  - **原生拖拽提取**：通过 `NSFilePromiseProvider` 直接将压缩包内文件或文件夹拖到访达或桌面。
-  - **拷贝粘贴**：支持 `⌘C` 拷贝压缩包内条目，并在访达中 `⌘V` 直接粘贴为实体文件。
-  - **悬浮快速提取**：鼠标悬浮在任意行上点击右侧「提取」按钮，一键提取到压缩包所在目录。
-- **ZIP 暂存编辑**：
-  - 支持直接从访达拖入文件/文件夹添加到 ZIP（可精确拖放到指定子目录），或点击「添加…」「删除」编辑内容。
-  - 支持多步 **撤销（`⌘Z`）/ 重做（`⇧⌘Z`）**，所有更改在点击「保存（`⌘S`）」或关闭窗口确认后统一写入，避免误操作。
-- **加密压缩包支持**：自动识别加密条目与加密文件头，弹窗输入密码解锁浏览与提取。
+### 1. Native Archive Browser
+- **Tree-based browsing**: Expand/collapse folders, sort by Name, Date Modified, Size, or Kind, and filter in real time.
+- **Fast single-item actions**:
+  - **Double-click to open**: Extracts only the selected file to a temporary folder and opens it with its default app—no full extraction needed.
+  - **Spacebar Quick Look**: Native `QLPreviewPanel` preview with real-time up/down arrow navigation.
+  - **Drag-and-drop extraction**: Drag files or folders directly out to Finder or the Desktop via `NSFilePromiseProvider`.
+  - **Copy & paste**: Press `⌘C` inside an archive and `⌘V` in Finder to paste real extracted files.
+  - **Hover quick-extract**: Hover over any row and click **Extract** to extract straight into the archive's directory.
+- **Staged ZIP editing**:
+  - Drag files or folders from Finder directly into a ZIP (including into specific subdirectories), or use **Add…** and **Delete**.
+  - Multi-step **Undo (`⌘Z`) / Redo (`⇧⌘Z`)**—all changes stay staged until you press **Save (`⌘S`)** or confirm on close.
+- **Encrypted archives**: Automatically detects encrypted entries and headers, prompting for a password to browse and extract.
 
-### 2. 现代 Quick Look 空格预览扩展（`NeoZipQuickLook.appex`）
-- 在访达中选中压缩包按 **空格键** 即可即时浏览内部文件树，无需打开主应用。
-- 支持内置预览 PDF、图片与文本文件，支持 `⌘C` 拷贝文件到剪贴板，以及悬浮单行提取、「提取选中」与「全部提取」。
+### 2. Modern Quick Look Extension (`NeoZipQuickLook.appex`)
+- Select any archive in Finder and press **Space** to inspect its full file tree without opening the main app.
+- Built-in preview for PDFs, images, and text files, `⌘C` copy to clipboard, hover single-item extract, **Extract Selected**, and **Extract All**.
 
-### 3. 极简访达右键扩展（`NeoZipFinderSync.appex`）
-- **使用 NeoZip 解压到当前文件夹**：后台静默解压，不抢占访达焦点。
-- **使用 NeoZip 压缩…**：弹出屏幕居中的「新建压缩包」窗口，提供：
-  - **速度快**：ZIP 快速压缩，通用性最好
-  - **体积小**：7Z (LZMA2) 高压缩率
-  - **自定义**：自选格式（ZIP / 7Z / TAR.GZ / TAR.XZ / TAR.BZ2）、压缩级别与可选 ZIP 密码
+### 3. Minimal Finder Context Menu Extension (`NeoZipFinderSync.appex`)
+- **Extract Here with NeoZip**: Silently extracts archives in the background without stealing focus from Finder.
+- **Compress…**: Opens a centered **New Archive** sheet with three presets:
+  - **Fast**: ZIP compression for maximum speed and compatibility
+  - **Small**: 7Z (LZMA2) for high compression ratio
+  - **Custom**: Choose format (ZIP / 7Z / TAR.GZ / TAR.XZ / TAR.BZ2), compression level, and optional ZIP password
 
-### 4. 偏好设置与统一文档图标
-- 内置偏好设置窗口（`⌘,`），可逐项或一键将常见压缩包格式设为默认使用 NeoZip 打开，并直达系统扩展设置。
-- 由代码自动生成统一的翠绿立体拉链应用图标，并绑定至所有支持的压缩包格式。
+### 4. Preferences & Unified Document Icons
+- Built-in Preferences window (`⌘,`) to set NeoZip as the default handler per format or all at once, with a direct shortcut to System Extension Settings.
+- Unified archive document icon bound across all supported archive formats.
 
-## 支持格式
+## License
 
-- **浏览与解压**：`ZIP`、`RAR`（含 RAR5）、`7Z`、`TAR`、`TAR.GZ / TGZ`、`TAR.BZ2 / TBZ2`、`TAR.XZ / TXZ`、`GZ`、`BZ2`、`XZ`、`LZMA`、`ZST`、`ISO`、`CAB`、`LHA`、`CPIO`、`XAR`，以及常见 ZIP 容器格式（`JAR`、`APK`、`IPA`、`EPUB`、`DOCX`、`XLSX`、`PPTX`、`WHL`、`VSIX` 等，默认以备选打开方式注册，不抢占原默认关联）。
-- **创建压缩包**：`ZIP`（支持密码）、`7Z`（LZMA2）、`TAR.GZ`、`TAR.XZ`、`TAR.BZ2`。
-- **修改编辑**：`ZIP`（暂存添加、子目录插入、删除、撤销/重做与保存）。
-- **文件名编码**：自动兼容 UTF-8、GB18030（中文 Windows 压缩包）与 Shift-JIS，自动过滤 `__MACOSX` 与 `.DS_Store`。
+This project is licensed under the [GNU General Public License v3.0](LICENSE).
 
-## 常用快捷键
+## Supported Formats
 
-| 快捷键 | 功能 |
+- **Browse & Extract**: `ZIP`, `RAR` (including RAR5), `7Z`, `TAR`, `TAR.GZ / TGZ`, `TAR.BZ2 / TBZ2`, `TAR.XZ / TXZ`, `GZ`, `BZ2`, `XZ`, `LZMA`, `ZST`, `ISO`, `CAB`, `LHA`, `CPIO`, `XAR`, plus common ZIP-based containers (`JAR`, `APK`, `IPA`, `EPUB`, `DOCX`, `XLSX`, `PPTX`, `WHL`, `VSIX`, etc., registered as Alternate handlers so they never hijack existing defaults).
+- **Create**: `ZIP` (with optional password), `7Z` (LZMA2), `TAR.GZ`, `TAR.XZ`, `TAR.BZ2`.
+- **Edit**: `ZIP` (staged add, subdirectory drop, delete, undo/redo, and save).
+- **Filename encodings**: Automatically handles UTF-8, GB18030 (Chinese Windows archives), and Shift-JIS, while filtering out `__MACOSX` and `.DS_Store`.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
 | :--- | :--- |
-| `Space` | 快速查看选中文件（系统原生 Quick Look） |
-| `⌘C` | 拷贝选中文件（可在访达直接 `⌘V` 粘贴） |
-| `⌘E` | 提取选中项到压缩包当前目录 |
-| `⇧⌘E` | 提取选中项到指定目录… |
-| `⌫` | 删除选中项（ZIP 暂存编辑） |
-| `⌘Z` / `⇧⌘Z` | 撤销 / 重做暂存修改 |
-| `⌘S` | 保存对 ZIP 的更改 |
-| `⌘O` / `⌘N` | 打开压缩包 / 新建压缩包 |
-| `⌘,` | 打开偏好设置 |
+| `Space` | Quick Look selected item |
+| `⌘C` | Copy selected item(s) to paste in Finder (`⌘V`) |
+| `⌘E` | Extract selected item(s) to archive's directory |
+| `⇧⌘E` | Extract selected item(s) to chosen folder… |
+| `⌫` | Delete selected item(s) (staged ZIP edit) |
+| `⌘Z` / `⇧⌘Z` | Undo / Redo staged edit |
+| `⌘S` | Save ZIP changes |
+| `⌘O` / `⌘N` | Open archive / New archive |
+| `⌘,` | Open Preferences |
 
-## 构建与安装
+## Build & Install
 
-### 环境要求
-- macOS 13.0 或更高版本
-- Xcode Command Line Tools（`xcode-select --install`）
+### Requirements
+- macOS 13.0 or later
+- Xcode Command Line Tools (`xcode-select --install`)
 
-### 编译
+### Build
 ```bash
 ./build.sh
 ```
-构建产物位于 `build/NeoZip.app`，脚本会在 `/tmp` 中清理扩展属性、生成图标、编译主程序与两个 `.appex` 扩展并完成 Ad-hoc 深度签名校验。
+Builds `build/NeoZip.app`, staging in `/tmp` to strip extended attributes, generate the icon, compile the main app and both `.appex` extensions, and verify deep ad-hoc code signing.
 
-### 安装与自动注册扩展
-推荐使用 `--install` 一键编译并安装到 `/Applications/NeoZip.app`，随后打开一次 `NeoZip.app` 即可：
+### Install & Auto-Register Extensions
+Use `--install` to build, cleanly sign in `/tmp`, and install to `/Applications/NeoZip.app`, then launch it once:
 
 ```bash
 ./build.sh --install
 open /Applications/NeoZip.app
 ```
 
-首次启动（或更新版本、更换安装路径后首次启动）时，应用会在后台自动完成 LaunchServices 注册、`NeoZipQuickLook` 与 `NeoZipFinderSync` 扩展启用以及 Quick Look 缓存刷新。
+On first launch (or after moving/updating the app), NeoZip automatically registers with LaunchServices, enables `NeoZipQuickLook` and `NeoZipFinderSync`, and refreshes Quick Look caches in the background.
 
-> 如在部分 macOS 版本中访达右键菜单或空格预览未立即生效，可在 **系统设置 → 通用 → 登录项与扩展**（或应用内 **偏好设置 → 系统扩展设置**）中确认已勾选 `NeoZipQuickLook` 与 `NeoZipFinderSync`。
+> If the Finder menu or Quick Look preview doesn't appear immediately on some macOS versions, verify that `NeoZipQuickLook` and `NeoZipFinderSync` are enabled in **System Settings → General → Login Items & Extensions** (or via **Preferences → System Extension Settings**).
 
-如需手动强制重新注册，也可在终端执行：
+To re-register manually from Terminal:
 
 ```bash
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/NeoZip.app
@@ -90,39 +94,35 @@ pluginkit -e use -i com.local.NeoZip.FinderSync
 qlmanage -r
 ```
 
-## 项目结构
+## Project Structure
 
 ```text
 NeoZip/
-├── build.sh                                  # 一键编译图标、主程序与两个扩展并签名校验
+├── build.sh                                  # Builds icon, main app & both extensions with deep codesign
 ├── Shared/
-│   ├── archive_bridge.h                      # 系统 libarchive C 桥接头文件
-│   └── ArchiveEngine.swift                   # 核心压缩/解压/树构建/ZIP 暂存编辑引擎
+│   ├── archive_bridge.h                      # System libarchive C bridging header
+│   └── ArchiveEngine.swift                   # Core archive engine, tree builder & staged ZIP editor
 ├── App/
-│   ├── main.swift                            # 应用入口、菜单栏、URL Scheme 与系统服务
-│   ├── ArchiveWindowController.swift         # 压缩包浏览与编辑主窗口
-│   ├── WelcomeWindowController.swift         # 拖放欢迎窗口
-│   ├── CreateArchiveSheet.swift              # 新建压缩包窗口
-│   ├── PreferencesWindowController.swift     # 默认关联与扩展偏好设置窗口
-│   └── Info.plist                            # 文档类型、图标绑定与 neozip:// 协议声明
+│   ├── main.swift                            # App entry point, menus, URL scheme & macOS Services
+│   ├── ArchiveWindowController.swift         # Main archive browser & editor window
+│   ├── WelcomeWindowController.swift         # Drag-and-drop welcome window
+│   ├── CreateArchiveSheet.swift              # New archive creation sheet
+│   ├── PreferencesWindowController.swift     # Default associations & extension settings window
+│   └── Info.plist                            # Document types, icon bindings & neozip:// URL scheme
 ├── QuickLookExtension/
-│   ├── PreviewViewController.swift           # Quick Look 预览扩展 (QLPreviewingController)
+│   ├── PreviewViewController.swift           # Quick Look preview extension (QLPreviewingController)
 │   ├── Info.plist
 │   └── NeoZipQuickLook.entitlements
 ├── FinderExtension/
-│   ├── FinderSync.swift                      # 访达右键菜单扩展 (FIFinderSync)
+│   ├── FinderSync.swift                      # Finder context menu extension (FIFinderSync)
 │   ├── Info.plist
 │   └── NeoZipFinderSync.entitlements
 ├── Resources/
-│   └── make_icon.swift                       # CoreGraphics 绘制生成 AppIcon.icns
-├── README.md                                 # 中文说明文档
-└── README_EN.md                              # English README
+│   └── make_icon.swift                       # Programmatic CoreGraphics icon generator (AppIcon.icns)
+├── README.md                                 # English README
+└── README_ZH.md                              # Chinese README
 ```
 
-## 开源协议
+## Support
 
-本项目采用 [GNU General Public License v3.0](LICENSE) 开源协议。
-
-## 支持与赞助
-
-如果这个项目对你有帮助，欢迎通过 [Buy Me a Coffee](https://buymeacoffee.com/akira304moto) 请作者喝杯咖啡。
+If you find this project helpful, feel free to support development on [Buy Me a Coffee](https://buymeacoffee.com/akira304moto).
