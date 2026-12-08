@@ -1,4 +1,4 @@
-# NeoZip
+# <img src="Resources/readme_icon.png" width="36" align="absmiddle" alt="NeoZip"> NeoZip
 
 [English](README.md) | 中文
 
