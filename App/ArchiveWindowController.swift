@@ -1,158 +1,17 @@
 import AppKit
-import PDFKit
 import QuickLookUI
 import UniformTypeIdentifiers
-
-private enum NeoColors {
-    static let primaryText = NSColor(name: nil) { appearance in
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        return isDark
-            ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-            : NSColor(srgbRed: 0.08, green: 0.08, blue: 0.08, alpha: 1.0)
-    }
-
-    static let secondaryText = NSColor(name: nil) { appearance in
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        return isDark
-            ? NSColor(srgbRed: 0.85, green: 0.85, blue: 0.85, alpha: 1.0)
-            : NSColor(srgbRed: 0.25, green: 0.25, blue: 0.25, alpha: 1.0)
-    }
-}
-
-private final class NeoTableCellView: NSTableCellView {
-    var isPrimary: Bool = true
-
-    override var backgroundStyle: NSView.BackgroundStyle {
-        didSet { updateTextColor() }
-    }
-
-    func updateTextColor() {
-        if backgroundStyle == .emphasized {
-            textField?.textColor = .white
-        } else {
-            textField?.textColor = isPrimary ? NeoColors.primaryText : NeoColors.secondaryText
-        }
-    }
-}
-
-private final class NeoActionCellView: NSTableCellView {
-    let extractButton = NSButton(title: ArchiveLocalization.isChinese ? "提取" : "Extract", target: nil, action: nil)
-    var node: ArchiveNode?
-    var onExtract: ((ArchiveNode, NSButton) -> Void)?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        extractButton.translatesAutoresizingMaskIntoConstraints = false
-        extractButton.bezelStyle = .rounded
-        extractButton.controlSize = .regular
-        extractButton.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        extractButton.isHidden = true
-        extractButton.target = self
-        extractButton.action = #selector(handleClick)
-        addSubview(extractButton)
-
-        NSLayoutConstraint.activate([
-            extractButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            extractButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            extractButton.widthAnchor.constraint(equalToConstant: 64)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    @objc private func handleClick() {
-        guard let node else { return }
-        onExtract?(node, extractButton)
-    }
-
-    func setActionVisible(_ visible: Bool) {
-        extractButton.isHidden = !visible
-    }
-
-    func resetButtonTitle() {
-        extractButton.attributedTitle = NSAttributedString(string: "")
-        extractButton.title = ArchiveLocalization.isChinese ? "提取" : "Extract"
-        extractButton.bezelColor = nil
-        extractButton.isEnabled = true
-    }
-}
-
-private final class NeoOutlineView: NSOutlineView {
-    var onCopy: (() -> Void)?
-    var onSpacebar: (() -> Void)?
-    var onDeleteKey: (() -> Void)?
-    var onReturnKey: (() -> Void)?
-    var onHoverRowChanged: ((Int, Int) -> Void)?
-    private(set) var hoveredRow: Int = -1
-    private var hoverTrackingArea: NSTrackingArea?
-
-    override func frameOfOutlineCell(atRow row: Int) -> NSRect {
-        var frame = super.frameOfOutlineCell(atRow: row)
-        if !frame.isEmpty {
-            frame.origin.x += 5
-        }
-        return frame
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = hoverTrackingArea { removeTrackingArea(existing) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        hoverTrackingArea = area
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        super.mouseMoved(with: event)
-        let point = convert(event.locationInWindow, from: nil)
-        updateHoveredRow(row(at: point))
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        super.mouseExited(with: event)
-        updateHoveredRow(-1)
-    }
-
-    private func updateHoveredRow(_ newRow: Int) {
-        guard newRow != hoveredRow else { return }
-        let oldRow = hoveredRow
-        hoveredRow = newRow
-        onHoverRowChanged?(oldRow, newRow)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.characters == " " {
-            onSpacebar?()
-            return
-        }
-        if event.keyCode == 51 || event.keyCode == 117 { // Backspace / Forward Delete
-            onDeleteKey?()
-            return
-        }
-        if event.keyCode == 36 || event.keyCode == 76 { // Return / Numpad Enter
-            onReturnKey?()
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    @objc func copy(_ sender: Any?) {
-        onCopy?()
-    }
-}
 
 final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate, NSFilePromiseProviderDelegate, NSWindowDelegate, QLPreviewPanelDataSource, QLPreviewPanelDelegate, NSMenuItemValidation {
 
     let archiveURL: URL
     var onClose: ((ArchiveWindowController) -> Void)?
 
+    private let tempLock = NSLock()
     private var quickLookItems: [URL] = []
     private var quickLookCache: [String: URL] = [:]
+    private var quickLookGeneration: UInt64 = 0
+    private var tempExtractionDir: URL?
 
     private var passphrase: String?
     private var archiveHasEncryptedEntries = false
@@ -160,11 +19,11 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private var didPromptMetadataPassword = false
     private var allRootNodes: [ArchiveNode] = []
     private var displayedRootNodes: [ArchiveNode] = []
-    private var sortKey: SortKey = .name
+    private var sortKey: ArchiveSortKey = .name
     private var sortAscending: Bool = true
-    private var tempExtractionDir: URL?
-    private var previewedNode: ArchiveNode?
-    private var buttonResetWorkItems: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private let buttonResetTracker = ButtonResetTracker()
+    private var filterWorkItem: DispatchWorkItem?
+    private var isSaving = false
     private var baseSummaryAttributed: NSAttributedString = NSAttributedString()
     private var archiveTotalItems: Int = 0
     private var archiveFileSize: Int64 = 0
@@ -187,10 +46,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     private let topBar = NSVisualEffectView()
     private let topDivider = NSBox()
-    private let addButton = NSButton(title: ArchiveLocalization.isChinese ? "添加…" : "Add…", target: nil, action: nil)
-    private let deleteButton = NSButton(title: ArchiveLocalization.isChinese ? "删除" : "Delete", target: nil, action: nil)
-    private let saveButton = NSButton(title: ArchiveLocalization.isChinese ? "保存" : "Save", target: nil, action: nil)
-    private let encryptionButton = NSButton(title: ArchiveLocalization.isChinese ? "加密设置" : "Encryption", target: nil, action: nil)
+    private let addButton = NSButton(title: ArchiveLocalization.isChinese ? " 添加…" : " Add…", target: nil, action: nil)
+    private let deleteButton = NSButton(title: ArchiveLocalization.isChinese ? " 删除" : " Delete", target: nil, action: nil)
+    private let saveButton = NSButton(title: ArchiveLocalization.isChinese ? " 保存" : " Save", target: nil, action: nil)
+    private let encryptionButton = NSButton(title: ArchiveLocalization.isChinese ? " 加密设置" : " Encryption", target: nil, action: nil)
     private let searchField = NSSearchField()
 
     private let scrollView = NSScrollView()
@@ -206,14 +65,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private let emptyIconView = NSImageView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
 
-    private let previewOverlay = NSView()
-    private let previewTopBar = NSVisualEffectView()
-    private let previewBackButton = NSButton(title: ArchiveLocalization.isChinese ? "← 返回列表" : "← Back", target: nil, action: nil)
-    private let previewTitleLabel = NSTextField(labelWithString: "")
-    private let previewOpenExtButton = NSButton(title: ArchiveLocalization.isChinese ? "用默认应用打开" : "Open", target: nil, action: nil)
-    private let previewDivider = NSBox()
-    private let previewContentHost = NSView()
-
     private var dragConflictPrompter: ExtractionConflictPrompter?
     private let toastPresenter = NeoToastPresenter()
 
@@ -224,26 +75,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         q.maxConcurrentOperationCount = 1
         return q
     }()
-
-    private let byteFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f
-    }()
-
-    private let dateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy/MM/dd HH:mm"
-        return f
-    }()
-
-    private enum SortKey: String {
-        case name = "NameColumn"
-        case date = "DateColumn"
-        case size = "SizeColumn"
-        case kind = "KindColumn"
-        case action = "ActionColumn"
-    }
 
     init(archiveURL: URL) {
         self.archiveURL = archiveURL
@@ -305,7 +136,27 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         return false
     }
 
+    deinit {
+        filterWorkItem?.cancel()
+        buttonResetTracker.cancelAll()
+        cleanupTempExtractionDir()
+    }
+
+    private func cleanupTempExtractionDir() {
+        tempLock.lock()
+        let dir = tempExtractionDir
+        tempExtractionDir = nil
+        quickLookCache.removeAll()
+        tempLock.unlock()
+        if let dir {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
+        filterWorkItem?.cancel()
+        buttonResetTracker.cancelAll()
+        cleanupTempExtractionDir()
         onClose?(self)
     }
 
@@ -315,8 +166,14 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         setupContextMenu()
         setupStatusBar(in: root)
         setupEmptyView(in: root)
-        setupPreviewOverlay(in: root)
         layoutUI(in: root)
+    }
+
+    private func applyTopBarIcon(_ button: NSButton, symbolName: String) {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
+        button.imagePosition = .imageLeading
+        button.imageHugsTitle = true
     }
 
     private func setupTopBar(in root: NSView) {
@@ -334,6 +191,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         addButton.bezelStyle = .rounded
         addButton.controlSize = .large
         addButton.font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
+        applyTopBarIcon(addButton, symbolName: "plus")
         addButton.isHidden = !isZip
         addButton.target = self
         addButton.action = #selector(addFilesAction)
@@ -342,6 +200,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         deleteButton.bezelStyle = .rounded
         deleteButton.controlSize = .large
         deleteButton.font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
+        applyTopBarIcon(deleteButton, symbolName: "trash")
         deleteButton.isHidden = !isZip
         deleteButton.isEnabled = false
         deleteButton.target = self
@@ -352,6 +211,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         saveButton.controlSize = .large
         saveButton.font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
         saveButton.bezelColor = .controlAccentColor
+        applyTopBarIcon(saveButton, symbolName: "square.and.arrow.down")
         saveButton.isHidden = true
         saveButton.target = self
         saveButton.action = #selector(saveChangesAction)
@@ -360,6 +220,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         encryptionButton.bezelStyle = .rounded
         encryptionButton.controlSize = .large
         encryptionButton.font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
+        applyTopBarIcon(encryptionButton, symbolName: "lock")
         encryptionButton.isHidden = !isZip
         encryptionButton.isEnabled = false
         encryptionButton.target = self
@@ -412,33 +273,33 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             self?.updateActionButtonVisibility(forRow: newRow)
         }
 
-        let nameCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(SortKey.name.rawValue))
+        let nameCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.name.rawValue))
         nameCol.title = ArchiveLocalization.nameColumn
         nameCol.width = 534
         nameCol.minWidth = 240
-        nameCol.sortDescriptorPrototype = NSSortDescriptor(key: SortKey.name.rawValue, ascending: true)
+        nameCol.sortDescriptorPrototype = NSSortDescriptor(key: ArchiveSortKey.name.rawValue, ascending: true)
 
-        let dateCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(SortKey.date.rawValue))
+        let dateCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.date.rawValue))
         dateCol.title = ArchiveLocalization.dateColumn
         dateCol.width = 118
         dateCol.minWidth = 114
-        dateCol.sortDescriptorPrototype = NSSortDescriptor(key: SortKey.date.rawValue, ascending: false)
+        dateCol.sortDescriptorPrototype = NSSortDescriptor(key: ArchiveSortKey.date.rawValue, ascending: false)
 
-        let sizeCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(SortKey.size.rawValue))
+        let sizeCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.size.rawValue))
         sizeCol.title = ArchiveLocalization.sizeColumn
         sizeCol.width = 66
         sizeCol.minWidth = 60
         sizeCol.headerCell.alignment = .left
-        sizeCol.sortDescriptorPrototype = NSSortDescriptor(key: SortKey.size.rawValue, ascending: false)
+        sizeCol.sortDescriptorPrototype = NSSortDescriptor(key: ArchiveSortKey.size.rawValue, ascending: false)
 
-        let kindCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(SortKey.kind.rawValue))
+        let kindCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.kind.rawValue))
         kindCol.title = ArchiveLocalization.kindColumn
         kindCol.width = 86
         kindCol.minWidth = 72
         kindCol.resizingMask = []
-        kindCol.sortDescriptorPrototype = NSSortDescriptor(key: SortKey.kind.rawValue, ascending: true)
+        kindCol.sortDescriptorPrototype = NSSortDescriptor(key: ArchiveSortKey.kind.rawValue, ascending: true)
 
-        let actionCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(SortKey.action.rawValue))
+        let actionCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.action.rawValue))
         actionCol.title = ""
         actionCol.width = 72
         actionCol.minWidth = 72
@@ -588,52 +449,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         ])
     }
 
-    private func setupPreviewOverlay(in root: NSView) {
-        previewOverlay.translatesAutoresizingMaskIntoConstraints = false
-        previewOverlay.wantsLayer = true
-        previewOverlay.isHidden = true
-
-        previewTopBar.translatesAutoresizingMaskIntoConstraints = false
-        previewTopBar.material = .headerView
-        previewTopBar.blendingMode = .withinWindow
-        previewTopBar.state = .followsWindowActiveState
-
-        previewBackButton.translatesAutoresizingMaskIntoConstraints = false
-        previewBackButton.bezelStyle = .rounded
-        previewBackButton.controlSize = .regular
-        previewBackButton.font = NSFont.systemFont(ofSize: 13)
-        previewBackButton.keyEquivalent = "\u{1b}"
-        previewBackButton.target = self
-        previewBackButton.action = #selector(closeFilePreview)
-
-        previewTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewTitleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-        previewTitleLabel.textColor = NeoColors.primaryText
-        previewTitleLabel.alignment = .center
-        previewTitleLabel.lineBreakMode = .byTruncatingMiddle
-
-        previewOpenExtButton.translatesAutoresizingMaskIntoConstraints = false
-        previewOpenExtButton.bezelStyle = .rounded
-        previewOpenExtButton.controlSize = .regular
-        previewOpenExtButton.font = NSFont.systemFont(ofSize: 13)
-        previewOpenExtButton.target = self
-        previewOpenExtButton.action = #selector(openPreviewedNodeExternally)
-
-        previewDivider.translatesAutoresizingMaskIntoConstraints = false
-        previewDivider.boxType = .separator
-
-        previewContentHost.translatesAutoresizingMaskIntoConstraints = false
-
-        previewTopBar.addSubview(previewBackButton)
-        previewTopBar.addSubview(previewTitleLabel)
-        previewTopBar.addSubview(previewOpenExtButton)
-
-        previewOverlay.addSubview(previewTopBar)
-        previewOverlay.addSubview(previewDivider)
-        previewOverlay.addSubview(previewContentHost)
-        root.addSubview(previewOverlay)
-    }
-
     private func layoutUI(in root: NSView) {
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: root.topAnchor),
@@ -643,19 +458,19 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
             addButton.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 10),
             addButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            addButton.widthAnchor.constraint(equalToConstant: 108),
+            addButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 108),
 
             deleteButton.leadingAnchor.constraint(equalTo: addButton.trailingAnchor, constant: 8),
             deleteButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            deleteButton.widthAnchor.constraint(equalToConstant: 108),
+            deleteButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 108),
 
             saveButton.leadingAnchor.constraint(equalTo: deleteButton.trailingAnchor, constant: 8),
             saveButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            saveButton.widthAnchor.constraint(equalToConstant: 108),
+            saveButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 108),
 
             encryptionButton.trailingAnchor.constraint(equalTo: searchField.leadingAnchor, constant: -8),
             encryptionButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            encryptionButton.widthAnchor.constraint(equalToConstant: 108),
+            encryptionButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 108),
 
             searchField.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -10),
             searchField.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
@@ -696,38 +511,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             emptyContainer.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
             emptyContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             emptyContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            emptyContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-
-            previewOverlay.topAnchor.constraint(equalTo: root.topAnchor),
-            previewOverlay.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            previewOverlay.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            previewOverlay.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-
-            previewTopBar.topAnchor.constraint(equalTo: previewOverlay.topAnchor),
-            previewTopBar.leadingAnchor.constraint(equalTo: previewOverlay.leadingAnchor),
-            previewTopBar.trailingAnchor.constraint(equalTo: previewOverlay.trailingAnchor),
-            previewTopBar.heightAnchor.constraint(equalToConstant: 44),
-
-            previewBackButton.leadingAnchor.constraint(equalTo: previewTopBar.leadingAnchor, constant: 10),
-            previewBackButton.centerYAnchor.constraint(equalTo: previewTopBar.centerYAnchor),
-
-            previewOpenExtButton.trailingAnchor.constraint(equalTo: previewTopBar.trailingAnchor, constant: -10),
-            previewOpenExtButton.centerYAnchor.constraint(equalTo: previewTopBar.centerYAnchor),
-
-            previewTitleLabel.centerXAnchor.constraint(equalTo: previewTopBar.centerXAnchor),
-            previewTitleLabel.centerYAnchor.constraint(equalTo: previewTopBar.centerYAnchor),
-            previewTitleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: previewBackButton.trailingAnchor, constant: 12),
-            previewTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: previewOpenExtButton.leadingAnchor, constant: -12),
-
-            previewDivider.topAnchor.constraint(equalTo: previewTopBar.bottomAnchor),
-            previewDivider.leadingAnchor.constraint(equalTo: previewOverlay.leadingAnchor),
-            previewDivider.trailingAnchor.constraint(equalTo: previewOverlay.trailingAnchor),
-            previewDivider.heightAnchor.constraint(equalToConstant: 1),
-
-            previewContentHost.topAnchor.constraint(equalTo: previewDivider.bottomAnchor),
-            previewContentHost.leadingAnchor.constraint(equalTo: previewOverlay.leadingAnchor),
-            previewContentHost.trailingAnchor.constraint(equalTo: previewOverlay.trailingAnchor),
-            previewContentHost.bottomAnchor.constraint(equalTo: previewOverlay.bottomAnchor)
+            emptyContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
     }
 
@@ -748,6 +532,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         archiveHasEncryptedEntries = result.hasEncryptedEntries
         archiveIsMetadataEncrypted = result.isMetadataEncrypted
         encryptionButton.isEnabled = ArchiveEngine.isZipArchive(url: archiveURL) && !result.rootNodes.isEmpty
+        applyTopBarIcon(encryptionButton, symbolName: result.hasEncryptedEntries ? "lock.fill" : "lock")
 
         if result.rootNodes.isEmpty {
             scrollView.isHidden = true
@@ -821,7 +606,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         extractSelectedButton.keyEquivalent = hasSelection ? "\r" : ""
         extractAllButton.keyEquivalent = hasSelection ? "" : "\r"
 
-        if buttonResetWorkItems[ObjectIdentifier(extractSelectedButton)] == nil {
+        if !buttonResetTracker.contains(key: buttonKey(for: extractSelectedButton)) {
             extractSelectedButton.attributedTitle = NSAttributedString(string: "")
             extractSelectedButton.title = hasSelection
                 ? (isCN ? "提取选中 ↵" : "Extract ↵")
@@ -829,7 +614,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             extractSelectedButton.bezelColor = hasSelection ? .controlAccentColor : nil
         }
 
-        if buttonResetWorkItems[ObjectIdentifier(extractAllButton)] == nil {
+        if !buttonResetTracker.contains(key: buttonKey(for: extractAllButton)) {
             extractAllButton.attributedTitle = NSAttributedString(string: "")
             extractAllButton.title = hasSelection
                 ? (isCN ? "全部提取" : "Extract All")
@@ -839,7 +624,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     private func handleReturnKeyAction() {
-        guard previewOverlay.isHidden, !allRootNodes.isEmpty else { return }
+        guard !allRootNodes.isEmpty else { return }
         if !outlineView.selectedRowIndexes.isEmpty {
             extractSelectedDirectly(nil)
         } else {
@@ -850,10 +635,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     // MARK: - Search & Sort
 
     func controlTextDidChange(_ obj: Notification) {
-        applyFilterAndSort()
-        if !searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            outlineView.expandItem(nil, expandChildren: true)
+        filterWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.applyFilterAndSort()
+            if !self.searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.outlineView.expandItem(nil, expandChildren: true)
+            }
         }
+        filterWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     private func applyFilterAndSort() {
@@ -876,7 +667,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 if matches || !kids.isEmpty {
                     let copy = ArchiveNode(
                         name: node.name, fullPath: node.fullPath, isDirectory: true,
-                        size: node.size, modifiedDate: node.modifiedDate, isEncrypted: node.isEncrypted
+                        size: node.size, modifiedDate: node.modifiedDate, isEncrypted: node.isEncrypted,
+                        isSymlink: node.isSymlink, isHardlink: node.isHardlink,
+                        symlinkTarget: node.symlinkTarget, hardlinkTarget: node.hardlinkTarget,
+                        posixPermissions: node.posixPermissions
                     )
                     copy.children = matches ? node.children : kids
                     result.append(copy)
@@ -889,25 +683,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     private func sortNodes(_ nodes: inout [ArchiveNode]) {
-        nodes.sort { lhs, rhs in
-            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-            let ordered: ComparisonResult
-            switch sortKey {
-            case .name, .action:
-                ordered = lhs.name.localizedStandardCompare(rhs.name)
-            case .date:
-                ordered = (lhs.modifiedDate ?? .distantPast).compare(rhs.modifiedDate ?? .distantPast)
-            case .size:
-                ordered = lhs.size == rhs.size
-                    ? lhs.name.localizedStandardCompare(rhs.name)
-                    : (lhs.size < rhs.size ? .orderedAscending : .orderedDescending)
-            case .kind:
-                ordered = lhs.kindDescription.localizedStandardCompare(rhs.kindDescription)
-            }
-            return sortAscending ? (ordered == .orderedAscending) : (ordered == .orderedDescending)
-        }
-        for node in nodes where node.isDirectory {
-            sortNodes(&node.children)
+        nodes = ArchiveBrowserHelpers.sortedNodes(nodes, by: sortKey, ascending: sortAscending)
+        for idx in nodes.indices where nodes[idx].isDirectory {
+            sortNodes(&nodes[idx].children)
         }
     }
 
@@ -1130,7 +908,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 )
                 DispatchQueue.main.async {
                     self.passphrase = newPwd
+                    self.tempLock.lock()
                     self.quickLookCache.removeAll()
+                    self.tempLock.unlock()
                     self.reloadArchive()
                     if let container = self.window?.contentView {
                         let offset: CGFloat = self.statusBar.isHidden ? 24 : 62
@@ -1279,18 +1059,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     private func deepCopyNodes(_ nodes: [ArchiveNode]) -> [ArchiveNode] {
-        nodes.map { node in
-            let copy = ArchiveNode(
-                name: node.name,
-                fullPath: node.fullPath,
-                isDirectory: node.isDirectory,
-                size: node.size,
-                modifiedDate: node.modifiedDate,
-                isEncrypted: node.isEncrypted
-            )
-            copy.children = deepCopyNodes(node.children)
-            return copy
-        }
+        nodes.map { $0.deepCopy() }
     }
 
     private func captureSnapshot() -> StagedSnapshot {
@@ -1328,16 +1097,17 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     private func saveChanges(completion: ((Bool) -> Void)?) {
-        guard hasUnsavedChanges else {
+        guard hasUnsavedChanges, !isSaving else {
             completion?(true)
             return
         }
+        isSaving = true
         let zipURL = archiveURL
         let additions = pendingAdditions
         let deletions = pendingDeletions
         let needsEncryptionPassword = !additions.isEmpty && (archiveHasEncryptedEntries || archiveIsMetadataEncrypted)
         saveButton.isEnabled = false
-        saveButton.title = ArchiveLocalization.isChinese ? "保存中…" : "Saving…"
+        saveButton.title = ArchiveLocalization.isChinese ? " 保存中…" : " Saving…"
 
         DispatchQueue.global(qos: .userInitiated).async {
             var effectivePassphrase = self.currentPassphrase()
@@ -1350,7 +1120,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                         : "This archive is encrypted. Enter its password so added files are also encrypted."
                     guard let verified = self.promptAndStorePassphrase(reason: reason) else {
                         DispatchQueue.main.async {
-                            self.saveButton.title = ArchiveLocalization.isChinese ? "保存" : "Save"
+                            self.isSaving = false
+                            self.saveButton.title = ArchiveLocalization.isChinese ? " 保存" : " Save"
                             self.saveButton.isEnabled = true
                             completion?(false)
                         }
@@ -1368,10 +1139,11 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     passphrase: needsEncryptionPassword ? effectivePassphrase : nil
                 )
                 DispatchQueue.main.async {
+                    self.isSaving = false
                     self.pendingAdditions.removeAll()
                     self.pendingDeletions.removeAll()
                     self.archiveUndoManager.removeAllActions()
-                    self.saveButton.title = ArchiveLocalization.isChinese ? "保存" : "Save"
+                    self.saveButton.title = ArchiveLocalization.isChinese ? " 保存" : " Save"
                     self.saveButton.isEnabled = true
                     self.updateDirtyState()
                     self.reloadArchive()
@@ -1379,7 +1151,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self.saveButton.title = ArchiveLocalization.isChinese ? "保存" : "Save"
+                    self.isSaving = false
+                    self.saveButton.title = ArchiveLocalization.isChinese ? " 保存" : " Save"
                     self.saveButton.isEnabled = true
                     self.showErrorAlert(error)
                     completion?(false)
@@ -1416,42 +1189,74 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     private func stageAdditions(_ urls: [URL], intoParentPath parentPath: String) {
-        let before = captureSnapshot()
-        let fm = FileManager.default
-        for url in urls {
-            pendingAdditions.append((sourceURL: url, targetParentPath: parentPath))
-            let node = buildLocalArchiveNode(from: url, parentPath: parentPath, fm: fm)
-            insertStagedNode(node, intoParentPath: parentPath)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let built: [(url: URL, node: ArchiveNode)] = urls.map { url in
+                (url, self.buildLocalArchiveNode(from: url, parentPath: parentPath))
+            }
+            DispatchQueue.main.async {
+                let before = self.captureSnapshot()
+                for item in built {
+                    self.pendingAdditions.removeAll { existing in
+                        let exPath = existing.targetParentPath.isEmpty
+                            ? existing.sourceURL.lastPathComponent
+                            : "\(existing.targetParentPath)/\(existing.sourceURL.lastPathComponent)"
+                        return exPath == item.node.fullPath
+                    }
+                    self.pendingAdditions.append((sourceURL: item.url, targetParentPath: parentPath))
+                    self.insertStagedNode(item.node, intoParentPath: parentPath)
+                }
+                self.recomputeDirectorySizes(&self.allRootNodes)
+                let after = self.captureSnapshot()
+                self.registerUndo(from: before, to: after, actionName: ArchiveLocalization.isChinese ? "添加" : "Add")
+                self.applyFilterAndSort()
+                if !parentPath.isEmpty, let parentNode = self.findNode(fullPath: parentPath, in: self.displayedRootNodes) {
+                    self.outlineView.expandItem(parentNode)
+                }
+                self.updateDirtyState()
+            }
         }
-        let after = captureSnapshot()
-        registerUndo(from: before, to: after, actionName: ArchiveLocalization.isChinese ? "添加" : "Add")
-        applyFilterAndSort()
-        if !parentPath.isEmpty, let parentNode = findNode(fullPath: parentPath, in: displayedRootNodes) {
-            outlineView.expandItem(parentNode)
-        }
-        updateDirtyState()
     }
 
-    private func buildLocalArchiveNode(from url: URL, parentPath: String, fm: FileManager) -> ArchiveNode {
-        var isDirObj: ObjCBool = false
-        fm.fileExists(atPath: url.path, isDirectory: &isDirObj)
-        let isDir = isDirObj.boolValue
+    private func buildLocalArchiveNode(from url: URL, parentPath: String) -> ArchiveNode {
+        let fm = FileManager.default
         let name = url.lastPathComponent
         let fullPath = parentPath.isEmpty ? name : "\(parentPath)/\(name)"
-        let attrs = try? fm.attributesOfItem(atPath: url.path)
-        let mtime = attrs?[.modificationDate] as? Date
-        let size = isDir ? 0 : ((attrs?[.size] as? NSNumber)?.int64Value ?? 0)
-        let node = ArchiveNode(name: name, fullPath: fullPath, isDirectory: isDir, size: size, modifiedDate: mtime)
+
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else {
+            return ArchiveNode(name: name, fullPath: fullPath, isDirectory: false)
+        }
+        let ftype = st.st_mode & S_IFMT
+        let isSymlink = (ftype == S_IFLNK)
+        let isDir = !isSymlink && (ftype == S_IFDIR)
+        let mtime = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
+        let size = (isDir || isSymlink) ? 0 : Int64(st.st_size)
+
+        let node = ArchiveNode(
+            name: name,
+            fullPath: fullPath,
+            isDirectory: isDir,
+            size: size,
+            modifiedDate: mtime,
+            isSymlink: isSymlink
+        )
         if isDir, let items = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
             var total: Int64 = 0
             for childURL in items where childURL.lastPathComponent != ".DS_Store" {
-                let child = buildLocalArchiveNode(from: childURL, parentPath: fullPath, fm: fm)
+                let child = buildLocalArchiveNode(from: childURL, parentPath: fullPath)
                 node.children.append(child)
                 total += child.size
             }
             node.size = total
         }
         return node
+    }
+
+    private func recomputeDirectorySizes(_ nodes: inout [ArchiveNode]) {
+        for idx in nodes.indices where nodes[idx].isDirectory {
+            recomputeDirectorySizes(&nodes[idx].children)
+            nodes[idx].size = nodes[idx].children.reduce(Int64(0)) { $0 + $1.size }
+        }
     }
 
     private func insertStagedNode(_ node: ArchiveNode, intoParentPath parentPath: String) {
@@ -1478,13 +1283,12 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     @objc private func deleteSelectedAction() {
         guard ArchiveEngine.isZipArchive(url: archiveURL) else { return }
-        let nodes = targetNodesForAction()
+        let nodes = ArchiveBrowserHelpers.deduplicatedSelection(targetNodesForAction())
         guard !nodes.isEmpty else { return }
 
         let before = captureSnapshot()
         let targetPaths = Set(nodes.map { $0.fullPath })
         for node in nodes {
-            // If it was a staged addition, just remove it from pendingAdditions
             let beforeCount = pendingAdditions.count
             pendingAdditions.removeAll { add in
                 let full = add.targetParentPath.isEmpty
@@ -1498,6 +1302,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
 
         removeNodes(matching: targetPaths, from: &allRootNodes)
+        recomputeDirectorySizes(&allRootNodes)
         let after = captureSnapshot()
         registerUndo(from: before, to: after, actionName: ArchiveLocalization.isChinese ? "删除" : "Delete")
         applyFilterAndSort()
@@ -1523,17 +1328,21 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         return outlineView.selectedRowIndexes.compactMap { outlineView.item(atRow: $0) as? ArchiveNode }
     }
 
-    private func extractToTemp(_ node: ArchiveNode) throws -> URL {
-        let baseDir: URL
+    private func currentTempExtractionDir() -> URL {
+        tempLock.lock()
+        defer { tempLock.unlock() }
         if let existing = tempExtractionDir {
-            baseDir = existing
-        } else {
-            let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("NeoZip-\(UUID().uuidString)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            tempExtractionDir = dir
-            baseDir = dir
+            return existing
         }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NeoZip-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        tempExtractionDir = dir
+        return dir
+    }
+
+    private func extractToTemp(_ node: ArchiveNode) throws -> URL {
+        let baseDir = currentTempExtractionDir()
         let itemDir = baseDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
         let dest = itemDir.appendingPathComponent(node.name)
@@ -1548,14 +1357,18 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         }
     }
 
-    private func cancelButtonReset(for button: NSButton) {
-        let key = ObjectIdentifier(button)
-        buttonResetWorkItems[key]?.cancel()
-        buttonResetWorkItems.removeValue(forKey: key)
+    private func buttonKey(for button: NSButton, nodePath: String? = nil) -> String {
+        if let nodePath { return "row:\(nodePath)" }
+        return "btn:\(ObjectIdentifier(button).hashValue)"
     }
 
-    private func showExtractedSuccess(on button: NSButton, originalTitle: String, restoreBezelColor: NSColor? = nil, restoreEnabled: @escaping () -> Bool) {
-        cancelButtonReset(for: button)
+    private func cancelButtonReset(for button: NSButton, nodePath: String? = nil) {
+        buttonResetTracker.cancel(key: buttonKey(for: button, nodePath: nodePath))
+    }
+
+    private func showExtractedSuccess(on button: NSButton, nodePath: String? = nil, originalTitle: String, restoreBezelColor: NSColor? = nil, restoreEnabled: @escaping () -> Bool) {
+        let key = buttonKey(for: button, nodePath: nodePath)
+        buttonResetTracker.cancel(key: key)
         let doneText = ArchiveLocalization.isChinese ? "✓ 已提取" : "✓ Done"
         let attrs: [NSAttributedString.Key: Any] = [
             .foregroundColor: NSColor.white,
@@ -1564,36 +1377,43 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         button.isEnabled = true
         button.bezelColor = .systemGreen
         button.attributedTitle = NSAttributedString(string: doneText, attributes: attrs)
-        let key = ObjectIdentifier(button)
-        let work = DispatchWorkItem { [weak self, weak button] in
+        buttonResetTracker.schedule(key: key, delay: 1.5) { [weak button] in
             guard let button else { return }
-            self?.buttonResetWorkItems.removeValue(forKey: key)
             button.attributedTitle = NSAttributedString(string: "")
             button.title = originalTitle
             button.bezelColor = restoreBezelColor
             button.isEnabled = restoreEnabled()
         }
-        buttonResetWorkItems[key] = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
     @objc func copy(_ sender: Any?) {
         copySelectedItems(sender)
     }
 
+    @objc func menuExtractAll(_ sender: Any?) {
+        extractAllDirectly(sender)
+    }
+
+    @objc func menuExtractSelected(_ sender: Any?) {
+        extractSelectedWithPanel(sender)
+    }
+
     @objc private func copySelectedItems(_ sender: Any?) {
-        let nodes = previewedNode.map { [$0] } ?? targetNodesForAction()
+        let nodes = ArchiveBrowserHelpers.deduplicatedSelection(targetNodesForAction())
         guard !nodes.isEmpty else { return }
         DispatchQueue.global(qos: .userInitiated).async {
-            var urls: [URL] = []
-            for node in nodes {
-                do {
-                    urls.append(try self.extractToTemp(node))
-                } catch is ExtractionCancelledError {
-                    return
-                } catch {
-                    continue
+            let batchDir = self.currentTempExtractionDir().appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let urls: [URL]
+            do {
+                urls = try self.runWithPassphraseRetry { pwd in
+                    try ArchiveEngine.extractNodes(archiveURL: self.archiveURL, nodes: nodes, destinationDir: batchDir, passphrase: pwd)
                 }
+            } catch is ExtractionCancelledError {
+                try? FileManager.default.removeItem(at: batchDir)
+                return
+            } catch {
+                try? FileManager.default.removeItem(at: batchDir)
+                return
             }
             guard !urls.isEmpty else { return }
             DispatchQueue.main.async {
@@ -1758,7 +1578,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     private func quickExtractNode(_ node: ArchiveNode, button: NSButton) {
         let sameDir = archiveURL.deletingLastPathComponent()
         let originalTitle = ArchiveLocalization.isChinese ? "提取" : "Extract"
-        cancelButtonReset(for: button)
+        cancelButtonReset(for: button, nodePath: node.fullPath)
         button.bezelColor = nil
         button.attributedTitle = NSAttributedString(string: "")
         button.isEnabled = false
@@ -1778,7 +1598,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 }
                 DispatchQueue.main.async {
                     if extracted != nil {
-                        self.showExtractedSuccess(on: button, originalTitle: originalTitle) { true }
+                        self.showExtractedSuccess(on: button, nodePath: node.fullPath, originalTitle: originalTitle) { true }
                     } else {
                         button.title = originalTitle
                         button.isEnabled = true
@@ -1886,16 +1706,23 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let nodes = targetNodesForAction().filter { !$0.isDirectory || $0.isAppBundle }
         guard !nodes.isEmpty else { return }
 
+        quickLookGeneration &+= 1
+        let gen = quickLookGeneration
+
         DispatchQueue.global(qos: .userInitiated).async {
             var urls: [URL] = []
             for node in nodes {
-                if let cached = self.quickLookCache[node.fullPath],
-                   FileManager.default.fileExists(atPath: cached.path) {
+                self.tempLock.lock()
+                let cached = self.quickLookCache[node.fullPath]
+                self.tempLock.unlock()
+                if let cached, FileManager.default.fileExists(atPath: cached.path) {
                     urls.append(cached)
                 } else {
                     do {
                         let extracted = try self.extractToTemp(node)
+                        self.tempLock.lock()
                         self.quickLookCache[node.fullPath] = extracted
+                        self.tempLock.unlock()
                         urls.append(extracted)
                     } catch is ExtractionCancelledError {
                         return
@@ -1906,6 +1733,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             }
             guard !urls.isEmpty else { return }
             DispatchQueue.main.async {
+                guard self.quickLookGeneration == gen else { return }
                 self.quickLookItems = urls
                 if let panel = QLPreviewPanel.shared() {
                     panel.makeKeyAndOrderFront(nil)
@@ -1920,113 +1748,6 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
               let panel = QLPreviewPanel.shared(),
               panel.isVisible else { return }
         openNativeQuickLookForSelection()
-    }
-
-    private func showInlinePreview(for node: ArchiveNode) {
-        previewedNode = node
-        previewTitleLabel.stringValue = node.name
-        previewContentHost.subviews.forEach { $0.removeFromSuperview() }
-        topBar.isHidden = true
-        topDivider.isHidden = true
-        scrollView.isHidden = true
-        statusBar.isHidden = true
-        previewOverlay.isHidden = false
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            let extracted = try? self.extractToTemp(node)
-            DispatchQueue.main.async {
-                guard self.previewedNode === node, !self.previewOverlay.isHidden else { return }
-                guard let url = extracted else {
-                    self.closeFilePreview()
-                    return
-                }
-                self.renderInlinePreview(url: url, node: node)
-            }
-        }
-    }
-
-    private func renderInlinePreview(url: URL, node: ArchiveNode) {
-        let ext = url.pathExtension.lowercased()
-        if ext == "pdf", let doc = PDFDocument(url: url) {
-            let pdfView = PDFView()
-            pdfView.translatesAutoresizingMaskIntoConstraints = false
-            pdfView.autoScales = true
-            pdfView.document = doc
-            embedInPreviewHost(pdfView)
-            return
-        }
-        let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "ico", "icns"]
-        if imageExts.contains(ext), let image = NSImage(contentsOf: url) {
-            let imageView = NSImageView(image: image)
-            imageView.translatesAutoresizingMaskIntoConstraints = false
-            imageView.imageScaling = .scaleProportionallyDown
-            embedInPreviewHost(imageView)
-            return
-        }
-        if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
-            let slice = data.count > 2_000_000 ? data.prefix(2_000_000) : data
-            if !slice.prefix(8192).contains(0), let text = String(data: Data(slice), encoding: .utf8) ?? String(data: Data(slice), encoding: .isoLatin1) {
-                let textScroll = NSScrollView()
-                textScroll.translatesAutoresizingMaskIntoConstraints = false
-                textScroll.hasVerticalScroller = true
-                textScroll.borderType = .noBorder
-                let tv = NSTextView()
-                tv.isEditable = false
-                tv.isSelectable = true
-                tv.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-                tv.textColor = NeoColors.primaryText
-                tv.backgroundColor = .textBackgroundColor
-                tv.textContainerInset = NSSize(width: 14, height: 12)
-                tv.autoresizingMask = [.width]
-                tv.string = text
-                textScroll.documentView = tv
-                embedInPreviewHost(textScroll)
-                return
-            }
-        }
-        let label = NSTextField(wrappingLabelWithString: ArchiveLocalization.isChinese
-            ? "不支持内置预览此格式，请点击右上角「用默认应用打开」。"
-            : "Inline preview unavailable. Click Open to launch default app.")
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.alignment = .center
-        label.font = NSFont.systemFont(ofSize: 14)
-        label.textColor = NeoColors.secondaryText
-        let box = NSView()
-        box.translatesAutoresizingMaskIntoConstraints = false
-        box.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: box.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: box.centerYAnchor)
-        ])
-        embedInPreviewHost(box)
-    }
-
-    private func embedInPreviewHost(_ subview: NSView) {
-        previewContentHost.addSubview(subview)
-        NSLayoutConstraint.activate([
-            subview.topAnchor.constraint(equalTo: previewContentHost.topAnchor),
-            subview.leadingAnchor.constraint(equalTo: previewContentHost.leadingAnchor),
-            subview.trailingAnchor.constraint(equalTo: previewContentHost.trailingAnchor),
-            subview.bottomAnchor.constraint(equalTo: previewContentHost.bottomAnchor)
-        ])
-    }
-
-    @objc private func closeFilePreview() {
-        previewedNode = nil
-        previewOverlay.isHidden = true
-        previewContentHost.subviews.forEach { $0.removeFromSuperview() }
-        topBar.isHidden = false
-        topDivider.isHidden = false
-        if !allRootNodes.isEmpty {
-            scrollView.isHidden = false
-            statusBar.isHidden = false
-        }
-        window?.makeFirstResponder(outlineView)
-    }
-
-    @objc private func openPreviewedNodeExternally() {
-        guard let node = previewedNode else { return }
-        openNodeWithDefaultApp(node)
     }
 
     private func showErrorAlert(_ error: Error) {
@@ -2218,7 +1939,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     func outlineView(_ outlineView: NSOutlineView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard let descriptor = outlineView.sortDescriptors.first,
               let keyStr = descriptor.key,
-              let key = SortKey(rawValue: keyStr) else { return }
+              let key = ArchiveSortKey(rawValue: keyStr) else { return }
         sortKey = key
         sortAscending = descriptor.ascending
         sortNodes(&displayedRootNodes)
@@ -2256,7 +1977,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     private func updateActionButtonVisibility(forRow row: Int) {
         guard row >= 0, row < outlineView.numberOfRows else { return }
-        let colIdx = outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier(SortKey.action.rawValue))
+        let colIdx = outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.action.rawValue))
         guard colIdx >= 0,
               let cell = outlineView.view(atColumn: colIdx, row: row, makeIfNecessary: false) as? NeoActionCellView else { return }
         cell.setActionVisible(row == outlineView.hoveredRow)
@@ -2266,7 +1987,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         guard let column = tableColumn, let node = item as? ArchiveNode else { return nil }
         let id = column.identifier
 
-        if id.rawValue == SortKey.action.rawValue {
+        if id.rawValue == ArchiveSortKey.action.rawValue {
             let cell = outlineView.makeView(withIdentifier: id, owner: self) as? NeoActionCellView ?? {
                 let c = NeoActionCellView()
                 c.identifier = id
@@ -2282,38 +2003,30 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             return cell
         }
 
-        if id.rawValue == SortKey.name.rawValue {
+        if id.rawValue == ArchiveSortKey.name.rawValue {
             let cell = outlineView.makeView(withIdentifier: id, owner: self) as? NeoTableCellView ?? makeNameCell(identifier: id)
-            cell.imageView?.image = iconForNode(node)
+            cell.imageView?.image = ArchiveIconCache.icon(for: node)
             cell.textField?.stringValue = node.isEncrypted ? "🔒 \(node.name)" : node.name
             cell.textField?.toolTip = node.fullPath
             cell.updateTextColor()
             return cell
         }
 
-        let isSize = (id.rawValue == SortKey.size.rawValue)
+        let isSize = (id.rawValue == ArchiveSortKey.size.rawValue)
         let cell = outlineView.makeView(withIdentifier: id, owner: self) as? NeoTableCellView ?? makeTextCell(identifier: id, alignment: isSize ? .right : .left)
         switch id.rawValue {
-        case SortKey.date.rawValue:
-            cell.textField?.stringValue = node.modifiedDate.map { dateFormatter.string(from: $0) } ?? "--"
-        case SortKey.size.rawValue:
+        case ArchiveSortKey.date.rawValue:
+            cell.textField?.stringValue = node.modifiedDate.map { ArchiveFormatters.formatDate($0) } ?? "--"
+        case ArchiveSortKey.size.rawValue:
             cell.textField?.stringValue = (node.isDirectory && !node.isAppBundle && node.size == 0 && node.children.isEmpty)
-                ? "--" : byteFormatter.string(fromByteCount: node.size)
-        case SortKey.kind.rawValue:
+                ? "--" : ArchiveFormatters.formatBytes(node.size)
+        case ArchiveSortKey.kind.rawValue:
             cell.textField?.stringValue = node.kindDescription
         default:
             break
         }
         cell.updateTextColor()
         return cell
-    }
-
-    private func iconForNode(_ node: ArchiveNode) -> NSImage {
-        if node.isAppBundle { return NSWorkspace.shared.icon(for: .applicationBundle) }
-        if node.isDirectory { return NSWorkspace.shared.icon(for: .folder) }
-        let ext = (node.name as NSString).pathExtension.lowercased()
-        if !ext.isEmpty, let ut = UTType(filenameExtension: ext) { return NSWorkspace.shared.icon(for: ut) }
-        return NSWorkspace.shared.icon(for: .data)
     }
 
     private func makeNameCell(identifier: NSUserInterfaceItemIdentifier) -> NeoTableCellView {
@@ -2330,6 +2043,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         tf.font = NSFont.systemFont(ofSize: 14, weight: .regular)
         tf.textColor = NeoColors.primaryText
         tf.lineBreakMode = .byTruncatingMiddle
+        tf.isEditable = false
+        tf.isSelectable = false
 
         cell.addSubview(iv)
         cell.addSubview(tf)
@@ -2359,6 +2074,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         tf.textColor = NeoColors.secondaryText
         tf.alignment = alignment
         tf.lineBreakMode = .byTruncatingTail
+        tf.isEditable = false
+        tf.isSelectable = false
 
         cell.addSubview(tf)
         cell.textField = tf

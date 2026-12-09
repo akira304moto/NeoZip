@@ -271,9 +271,21 @@ enum ExtensionRegistrar {
         proc.standardError = errPipe
         do {
             try proc.run()
+            let group = DispatchGroup()
+            var outData = Data()
+            var errData = Data()
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
             proc.waitUntilExit()
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.wait()
             let outStr = String(data: outData, encoding: .utf8) ?? ""
             let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return (proc.terminationStatus, outStr, errStr)
@@ -316,14 +328,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        var toCompress: [URL] = []
         for url in urls {
             if url.scheme?.lowercased() == "neozip" {
                 handleNeoZipURL(url)
             } else if ArchiveEngine.isSupportedArchive(url: url) {
                 openArchiveWindow(for: url)
             } else {
-                createArchiveFromURLs([url])
+                toCompress.append(url)
             }
+        }
+        if !toCompress.isEmpty {
+            createArchiveFromURLs(toCompress)
         }
     }
 
@@ -450,17 +466,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func canonicalArchiveKey(for url: URL) -> URL {
+        url.resolvingSymlinksInPath().standardizedFileURL
+    }
+
     func openArchiveWindow(for url: URL) {
-        if let existing = archiveControllers[url] {
+        let key = canonicalArchiveKey(for: url)
+        if let existing = archiveControllers[key] {
             existing.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
         let wc = ArchiveWindowController(archiveURL: url)
         wc.onClose = { [weak self] closed in
-            self?.archiveControllers.removeValue(forKey: closed.archiveURL)
+            self?.archiveControllers.removeValue(forKey: key)
         }
-        archiveControllers[url] = wc
+        archiveControllers[key] = wc
         wc.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -514,6 +535,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let saveItem = NSMenuItem(title: isCN ? "保存更改" : "Save Changes", action: #selector(menuSaveCurrent), keyEquivalent: "s")
         saveItem.target = self
         fileMenu.addItem(saveItem)
+
+        fileMenu.addItem(.separator())
+        let extractAllItem = NSMenuItem(title: isCN ? "全部提取" : "Extract All", action: #selector(ArchiveWindowController.menuExtractAll(_:)), keyEquivalent: "e")
+        extractAllItem.keyEquivalentModifierMask = [.command]
+        fileMenu.addItem(extractAllItem)
+
+        let extractSelItem = NSMenuItem(title: isCN ? "提取选中项…" : "Extract Selected…", action: #selector(ArchiveWindowController.menuExtractSelected(_:)), keyEquivalent: "e")
+        extractSelItem.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(extractSelItem)
 
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: isCN ? "关闭窗口" : "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -577,6 +607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+setlocale(LC_CTYPE, "UTF-8")
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**NeoZip** 是一款专为现代 macOS（macOS 13+）打造的轻量、原生压缩包浏览与管理工具。零第三方依赖，完全基于原生 **Swift + AppKit + QuickLookUI + FinderSync** 与系统自带的 `libarchive`、`/usr/bin/zip`、`/usr/bin/bsdtar` 构建，原生提供 **Quick Look 空格预览扩展**与**访达右键菜单扩展**。
+**NeoZip** 是一款专为现代 macOS（macOS 13+）打造的轻量、原生压缩包浏览与管理工具。零第三方依赖，完全基于原生 **Swift + AppKit + QuickLookUI + FinderSync**，结合系统 `libarchive`（进程内解压、AES-256 ZIP 加密与编辑、TAR 创建）与 `/usr/bin/bsdtar`（7Z 创建）构建，原生提供 **Quick Look 空格预览扩展**与**访达右键菜单扩展**。
 
 ## 核心特性
 
@@ -36,10 +36,10 @@
 
 ## 支持格式
 
-- **浏览与解压**：`ZIP`、`RAR`（含 RAR5）、`7Z`、`TAR`、`TAR.GZ / TGZ`、`TAR.BZ2 / TBZ2`、`TAR.XZ / TXZ`、`GZ`、`BZ2`、`XZ`、`LZMA`、`ZST`、`ISO`、`CAB`、`LHA`、`CPIO`、`XAR`，以及常见 ZIP 容器格式（`JAR`、`APK`、`IPA`、`EPUB`、`DOCX`、`XLSX`、`PPTX`、`WHL`、`VSIX` 等，默认以备选打开方式注册，不抢占原默认关联）。
-- **创建压缩包**：`ZIP`（支持密码）、`7Z`（LZMA2）、`TAR.GZ`、`TAR.XZ`、`TAR.BZ2`。
-- **修改编辑**：`ZIP`（暂存添加、子目录插入、删除、撤销/重做与保存）。
-- **文件名编码**：自动兼容 UTF-8、GB18030（中文 Windows 压缩包）与 Shift-JIS，自动过滤 `__MACOSX` 与 `.DS_Store`。
+- **浏览与解压**：`ZIP`、`RAR`（含 RAR5）、`7Z`、`TAR`、`TAR.GZ / TGZ`、`TAR.BZ2 / TBZ2`、`TAR.XZ / TXZ`、`GZ`、`BZ2`、`XZ`、`LZMA`、`ZST`（支持单流压缩文件直读解压）、`ISO`、`CAB`、`LHA`、`CPIO`、`XAR`，以及常见 ZIP 容器格式（`JAR`、`APK`、`IPA`、`EPUB`、`DOCX`、`XLSX`、`PPTX`、`WHL`、`VSIX` 等，默认以备选打开方式注册，不抢占原默认关联）。
+- **创建压缩包**：`ZIP`（支持进程内 AES-256 加密）、`7Z`（LZMA2）、`TAR.GZ`、`TAR.XZ`、`TAR.BZ2`。
+- **修改编辑**：`ZIP`（暂存添加、子目录插入、删除、撤销/重做、密码修改与 `libarchive` 原子保存）。
+- **文件名编码与安全**：自动评分识别 UTF-8、GB18030、Big5、Shift-JIS、EUC-KR 文件名，过滤 `__MACOSX` 与 `.DS_Store`，并在解压时强制校验路径穿越与软/硬链接越界。
 
 ## 常用快捷键
 
@@ -47,7 +47,7 @@
 | :--- | :--- |
 | `Space` | 快速查看选中文件（系统原生 Quick Look） |
 | `⌘C` | 拷贝选中文件（可在访达直接 `⌘V` 粘贴） |
-| `⌘E` | 提取选中项到压缩包当前目录 |
+| `⌘E` | 全部提取到压缩包当前目录 |
 | `⇧⌘E` | 提取选中项到指定目录… |
 | `⌫` | 删除选中项（ZIP 暂存编辑） |
 | `⌘Z` / `⇧⌘Z` | 撤销 / 重做暂存修改 |
@@ -96,8 +96,10 @@ qlmanage -r
 NeoZip/
 ├── build.sh                                  # 一键编译图标、主程序与两个扩展并签名校验
 ├── Shared/
-│   ├── archive_bridge.h                      # 系统 libarchive C 桥接头文件
-│   └── ArchiveEngine.swift                   # 核心压缩/解压/树构建/ZIP 暂存编辑引擎
+│   ├── archive_bridge.h                      # 系统 libarchive 读写 C 桥接头文件
+│   ├── ArchiveFormats.swift                  # 统一支持格式、容器扩展名与本地化定义
+│   ├── ArchiveBrowserUI.swift                # 共享目录树视图、单元格、格式化与图标缓存
+│   └── ArchiveEngine.swift                   # 核心压缩/解压/安全校验/ZIP 暂存编辑引擎
 ├── App/
 │   ├── main.swift                            # 应用入口、菜单栏、URL Scheme 与系统服务
 │   ├── ArchiveWindowController.swift         # 压缩包浏览与编辑主窗口

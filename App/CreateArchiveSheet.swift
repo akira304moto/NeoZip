@@ -1,6 +1,6 @@
 import AppKit
 
-final class CreateArchiveWindowController: NSWindowController {
+final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate {
     private let sourceURLs: [URL]
     private let onCreated: ((URL) -> Void)?
     private var onClose: ((CreateArchiveWindowController) -> Void)?
@@ -39,6 +39,7 @@ final class CreateArchiveWindowController: NSWindowController {
         )
         win.title = isCN ? "新建压缩包" : "Create Archive"
         super.init(window: win)
+        win.delegate = self
         setupUI(in: win.contentView!)
         applyPreset(index: 0, animate: false)
         centerOnActiveScreen()
@@ -86,9 +87,17 @@ final class CreateArchiveWindowController: NSWindowController {
         nameLabel.font = NSFont.systemFont(ofSize: 13)
 
         nameField.translatesAutoresizingMaskIntoConstraints = false
-        let defaultBase: String = sourceURLs.count == 1
-            ? (sourceURLs[0].lastPathComponent as NSString).deletingPathExtension
-            : (isCN ? "归档" : "Archive")
+        let defaultBase: String = {
+            if sourceURLs.count == 1 {
+                let u = sourceURLs[0]
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir), isDir.boolValue {
+                    return u.lastPathComponent
+                }
+                return (u.lastPathComponent as NSString).deletingPathExtension
+            }
+            return isCN ? "归档" : "Archive"
+        }()
         nameField.stringValue = defaultBase.isEmpty ? "Archive" : defaultBase
 
         let presetLabel = NSTextField(labelWithString: isCN ? "模式" : "Mode")
@@ -121,6 +130,8 @@ final class CreateArchiveWindowController: NSWindowController {
 
         formatPopup.translatesAutoresizingMaskIntoConstraints = false
         for fmt in ArchiveFormat.allCases { formatPopup.addItem(withTitle: fmt.displayName) }
+        formatPopup.target = self
+        formatPopup.action = #selector(formatChanged)
 
         let levelLabel = NSTextField(labelWithString: isCN ? "压缩级别" : "Level")
         levelLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -242,6 +253,25 @@ final class CreateArchiveWindowController: NSWindowController {
         ])
     }
 
+    func windowWillClose(_ notification: Notification) {
+        let handler = onClose
+        onClose = nil
+        handler?(self)
+    }
+
+    @objc private func formatChanged() {
+        updatePasswordFieldAvailability()
+    }
+
+    private func updatePasswordFieldAvailability() {
+        let idx = max(0, formatPopup.indexOfSelectedItem)
+        let isZip = (ArchiveFormat.allCases.indices.contains(idx) && ArchiveFormat.allCases[idx] == .zip)
+        pwdField.isEnabled = isZip
+        if !isZip {
+            pwdField.stringValue = ""
+        }
+    }
+
     @objc private func modeChanged() {
         applyPreset(index: modeControl.selectedSegment, animate: true)
     }
@@ -251,6 +281,7 @@ final class CreateArchiveWindowController: NSWindowController {
         let isCustom = (index == 2)
         customContainer.isHidden = !isCustom
         customHeightConstraint?.constant = isCustom ? 104 : 0
+        if isCustom { updatePasswordFieldAvailability() }
 
         switch index {
         case 0:
@@ -299,8 +330,10 @@ final class CreateArchiveWindowController: NSWindowController {
             password = (format == .zip && !pwdField.stringValue.isEmpty) ? pwdField.stringValue : nil
         }
 
-        let baseName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalBase = baseName.isEmpty ? "Archive" : baseName
+        let rawBase = nameField.stringValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+        let finalBase = rawBase.isEmpty ? "Archive" : rawBase
         let dir = sourceURLs[0].deletingLastPathComponent()
         let destURL = ArchiveEngine.uniqueDestinationURL(in: dir, filename: "\(finalBase).\(format.fileExtension)")
         let excludeMac = (excludeCheckbox.state == .on)

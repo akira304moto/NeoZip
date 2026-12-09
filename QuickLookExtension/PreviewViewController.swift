@@ -3,148 +3,24 @@ import PDFKit
 import QuickLookUI
 import UniformTypeIdentifiers
 
-private enum QLPreviewColors {
-    static let primaryText = NSColor(name: nil) { appearance in
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        return isDark
-            ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-            : NSColor(srgbRed: 0.08, green: 0.08, blue: 0.08, alpha: 1.0)
-    }
-
-    static let secondaryText = NSColor(name: nil) { appearance in
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        return isDark
-            ? NSColor(srgbRed: 0.85, green: 0.85, blue: 0.85, alpha: 1.0)
-            : NSColor(srgbRed: 0.25, green: 0.25, blue: 0.25, alpha: 1.0)
-    }
-}
-
-private final class QLTableCellView: NSTableCellView {
-    var isPrimary: Bool = true
-
-    override var backgroundStyle: NSView.BackgroundStyle {
-        didSet { updateTextColor() }
-    }
-
-    func updateTextColor() {
-        if backgroundStyle == .emphasized {
-            textField?.textColor = .white
-        } else {
-            textField?.textColor = isPrimary ? QLPreviewColors.primaryText : QLPreviewColors.secondaryText
-        }
-    }
-}
-
-private final class QLActionCellView: NSTableCellView {
-    let extractButton = NSButton(title: ArchiveLocalization.isChinese ? "提取" : "Extract", target: nil, action: nil)
-    var node: ArchiveNode?
-    var onExtract: ((ArchiveNode, NSButton) -> Void)?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        extractButton.translatesAutoresizingMaskIntoConstraints = false
-        extractButton.bezelStyle = .rounded
-        extractButton.controlSize = .regular
-        extractButton.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        extractButton.isHidden = true
-        extractButton.target = self
-        extractButton.action = #selector(handleClick)
-        addSubview(extractButton)
-
-        NSLayoutConstraint.activate([
-            extractButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            extractButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            extractButton.widthAnchor.constraint(equalToConstant: 64)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    @objc private func handleClick() {
-        guard let node else { return }
-        onExtract?(node, extractButton)
-    }
-
-    func setActionVisible(_ visible: Bool) {
-        extractButton.isHidden = !visible
-    }
-
-    func resetButtonTitle() {
-        extractButton.attributedTitle = NSAttributedString(string: "")
-        extractButton.title = ArchiveLocalization.isChinese ? "提取" : "Extract"
-        extractButton.bezelColor = nil
-        extractButton.isEnabled = true
-    }
-}
-
-private final class QLOutlineView: NSOutlineView {
-    var onCopy: (() -> Void)?
-    var onHoverRowChanged: ((Int, Int) -> Void)?
-    private(set) var hoveredRow: Int = -1
-    private var hoverTrackingArea: NSTrackingArea?
-
-    override func frameOfOutlineCell(atRow row: Int) -> NSRect {
-        var frame = super.frameOfOutlineCell(atRow: row)
-        if !frame.isEmpty {
-            frame.origin.x += 5
-        }
-        return frame
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = hoverTrackingArea { removeTrackingArea(existing) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        hoverTrackingArea = area
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        super.mouseMoved(with: event)
-        let point = convert(event.locationInWindow, from: nil)
-        updateHoveredRow(row(at: point))
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        super.mouseExited(with: event)
-        updateHoveredRow(-1)
-    }
-
-    private func updateHoveredRow(_ newRow: Int) {
-        guard newRow != hoveredRow else { return }
-        let oldRow = hoveredRow
-        hoveredRow = newRow
-        onHoverRowChanged?(oldRow, newRow)
-    }
-
-    @objc func copy(_ sender: Any?) {
-        onCopy?()
-    }
-}
-
 @objc(NeoZipQLPreviewViewController)
 final class PreviewViewController: NSViewController, QLPreviewingController, NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     private var archiveURL: URL?
     private var rootNodes: [ArchiveNode] = []
-    private var sortKey: SortKey = .name
+    private var sortKey: ArchiveSortKey = .name
     private var sortAscending: Bool = true
+    private let tempLock = NSLock()
     private var tempExtractionDir: URL?
     private var previewedNode: ArchiveNode?
-    private var buttonResetWorkItems: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private let buttonResetTracker = ButtonResetTracker()
     private var baseSummaryAttributed: NSAttributedString = NSAttributedString()
     private var archiveTotalItems: Int = 0
     private var archiveFileSize: Int64 = 0
-    private var iconCache: [String: NSImage] = [:]
     private let toastPresenter = NeoToastPresenter()
 
     private let scrollView = NSScrollView()
-    private let outlineView = QLOutlineView()
+    private let outlineView = NeoOutlineView()
     private let statusBar = NSVisualEffectView()
     private let statusDivider = NSBox()
     private let statusLabel = NSTextField(labelWithString: "")
@@ -163,24 +39,28 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
     private let previewDivider = NSBox()
     private let previewContentHost = NSView()
 
-    private let byteFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f
-    }()
+    private func currentTempExtractionDir() -> URL {
+        tempLock.lock()
+        defer { tempLock.unlock() }
+        if let existing = tempExtractionDir {
+            return existing
+        }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NeoZipQL-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        tempExtractionDir = dir
+        return dir
+    }
 
-    private let dateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy/MM/dd HH:mm"
-        return f
-    }()
-
-    private enum SortKey: String {
-        case name = "NameColumn"
-        case date = "DateColumn"
-        case size = "SizeColumn"
-        case kind = "KindColumn"
-        case action = "ActionColumn"
+    deinit {
+        buttonResetTracker.cancelAll()
+        tempLock.lock()
+        let dir = tempExtractionDir
+        tempExtractionDir = nil
+        tempLock.unlock()
+        if let dir {
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 
     private func cleanupStaleTempDirs() {
@@ -236,38 +116,37 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
             self?.updateActionButtonVisibility(forRow: newRow)
         }
 
-        let nameCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(SortKey.name.rawValue))
+        let nameCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.name.rawValue))
         nameCol.title = ArchiveLocalization.nameColumn
         nameCol.width = 520
         nameCol.minWidth = 240
-        nameCol.sortDescriptorPrototype = NSSortDescriptor(key: SortKey.name.rawValue, ascending: true)
+        nameCol.sortDescriptorPrototype = NSSortDescriptor(key: ArchiveSortKey.name.rawValue, ascending: true)
 
-        let dateCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(SortKey.date.rawValue))
+        let dateCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.date.rawValue))
         dateCol.title = ArchiveLocalization.dateColumn
         dateCol.width = 118
         dateCol.minWidth = 114
-        dateCol.sortDescriptorPrototype = NSSortDescriptor(key: SortKey.date.rawValue, ascending: false)
+        dateCol.sortDescriptorPrototype = NSSortDescriptor(key: ArchiveSortKey.date.rawValue, ascending: false)
 
-        let sizeCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(SortKey.size.rawValue))
+        let sizeCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.size.rawValue))
         sizeCol.title = ArchiveLocalization.sizeColumn
         sizeCol.width = 66
         sizeCol.minWidth = 60
         sizeCol.headerCell.alignment = .left
-        sizeCol.sortDescriptorPrototype = NSSortDescriptor(key: SortKey.size.rawValue, ascending: false)
+        sizeCol.sortDescriptorPrototype = NSSortDescriptor(key: ArchiveSortKey.size.rawValue, ascending: false)
 
-        let kindCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(SortKey.kind.rawValue))
+        let kindCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.kind.rawValue))
         kindCol.title = ArchiveLocalization.kindColumn
         kindCol.width = 86
         kindCol.minWidth = 72
         kindCol.resizingMask = []
-        kindCol.sortDescriptorPrototype = NSSortDescriptor(key: SortKey.kind.rawValue, ascending: true)
+        kindCol.sortDescriptorPrototype = NSSortDescriptor(key: ArchiveSortKey.kind.rawValue, ascending: true)
 
-        let actionCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(SortKey.action.rawValue))
+        let actionCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.action.rawValue))
         actionCol.title = ""
         actionCol.width = 72
         actionCol.minWidth = 72
         actionCol.maxWidth = 72
-        actionCol.resizingMask = []
         actionCol.resizingMask = []
 
         outlineView.addTableColumn(nameCol)
@@ -323,7 +202,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
-        statusLabel.textColor = QLPreviewColors.secondaryText
+        statusLabel.textColor = NeoColors.secondaryText
         statusLabel.alignment = .left
         statusLabel.lineBreakMode = .byTruncatingMiddle
 
@@ -360,7 +239,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.font = NSFont.systemFont(ofSize: 15, weight: .medium)
-        emptyLabel.textColor = QLPreviewColors.primaryText
+        emptyLabel.textColor = NeoColors.primaryText
         emptyLabel.alignment = .center
 
         emptyContainer.addSubview(emptyIconView)
@@ -399,7 +278,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
         previewTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         previewTitleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-        previewTitleLabel.textColor = QLPreviewColors.primaryText
+        previewTitleLabel.textColor = NeoColors.primaryText
         previewTitleLabel.alignment = .center
         previewTitleLabel.lineBreakMode = .byTruncatingMiddle
 
@@ -595,7 +474,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         let loading = NSTextField(labelWithString: ArchiveLocalization.isChinese ? "正在读取…" : "Loading…")
         loading.translatesAutoresizingMaskIntoConstraints = false
         loading.font = NSFont.systemFont(ofSize: 14)
-        loading.textColor = QLPreviewColors.secondaryText
+        loading.textColor = NeoColors.secondaryText
         previewContentHost.addSubview(loading)
         NSLayoutConstraint.activate([
             loading.centerXAnchor.constraint(equalTo: previewContentHost.centerXAnchor),
@@ -635,7 +514,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         }
 
         let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "ico", "icns"]
-        if imageExts.contains(ext), let image = NSImage(contentsOf: url) {
+        if imageExts.contains(ext), let image = ArchiveBrowserHelpers.downsampledImage(at: url, maxPixelSize: 2048) {
             let container = NSView()
             container.translatesAutoresizingMaskIntoConstraints = false
             container.wantsLayer = true
@@ -668,8 +547,10 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
                 textView.isEditable = false
                 textView.isSelectable = true
                 textView.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-                textView.textColor = QLPreviewColors.primaryText
-                textView.backgroundColor = .textBackgroundColor
+                textView.textColor = NeoColors.primaryText
+                tvBackground: do {
+                    textView.backgroundColor = .textBackgroundColor
+                }
                 textView.textContainerInset = NSSize(width: 14, height: 12)
                 textView.autoresizingMask = [.width]
                 textView.string = text
@@ -680,7 +561,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
             }
         }
 
-        let sizeStr = byteFormatter.string(fromByteCount: node.size)
+        let sizeStr = ArchiveFormatters.formatBytes(node.size)
         let msg = ArchiveLocalization.isChinese
             ? "\(node.name)\n\(node.kindDescription) · \(sizeStr)\n\n系统沙盒限制无法直接拉起外部应用，请点击右上角「提取…」或按 ⌘C 拷贝到访达后打开。"
             : "\(node.name)\n\(node.kindDescription) · \(sizeStr)\n\nQuick Look sandbox prevents launching external apps. Click Extract… or press ⌘C."
@@ -707,7 +588,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         let label = NSTextField(wrappingLabelWithString: message)
         label.translatesAutoresizingMaskIntoConstraints = false
         label.font = NSFont.systemFont(ofSize: 14)
-        label.textColor = QLPreviewColors.primaryText
+        label.textColor = NeoColors.primaryText
         label.alignment = .center
 
         container.addSubview(label)
@@ -763,17 +644,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
     private func extractToTempResult(_ node: ArchiveNode) -> (url: URL?, isPasswordError: Bool) {
         guard let archiveURL = self.archiveURL else { return (nil, false) }
-        let baseDir: URL
-        if let existing = tempExtractionDir {
-            baseDir = existing
-        } else {
-            let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("NeoZipQL-\(UUID().uuidString)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            tempExtractionDir = dir
-            baseDir = dir
-        }
-
+        let baseDir = currentTempExtractionDir()
         let itemDir = baseDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
         let destURL = itemDir.appendingPathComponent(node.name)
@@ -883,14 +754,18 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         }
     }
 
-    private func cancelButtonReset(for button: NSButton) {
-        let key = ObjectIdentifier(button)
-        buttonResetWorkItems[key]?.cancel()
-        buttonResetWorkItems.removeValue(forKey: key)
+    private func buttonKey(for button: NSButton, nodePath: String? = nil) -> String {
+        if let nodePath { return "row:\(nodePath)" }
+        return "btn:\(ObjectIdentifier(button).hashValue)"
     }
 
-    private func showExtractedSuccess(on button: NSButton, originalTitle: String, restoreBezelColor: NSColor? = nil, restoreEnabled: @escaping () -> Bool) {
-        cancelButtonReset(for: button)
+    private func cancelButtonReset(for button: NSButton, nodePath: String? = nil) {
+        buttonResetTracker.cancel(key: buttonKey(for: button, nodePath: nodePath))
+    }
+
+    private func showExtractedSuccess(on button: NSButton, nodePath: String? = nil, originalTitle: String, restoreBezelColor: NSColor? = nil, restoreEnabled: @escaping () -> Bool) {
+        let key = buttonKey(for: button, nodePath: nodePath)
+        buttonResetTracker.cancel(key: key)
         let doneText = ArchiveLocalization.isChinese ? "✓ 已提取" : "✓ Done"
         let attrs: [NSAttributedString.Key: Any] = [
             .foregroundColor: NSColor.white,
@@ -899,17 +774,13 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         button.isEnabled = true
         button.bezelColor = .systemGreen
         button.attributedTitle = NSAttributedString(string: doneText, attributes: attrs)
-        let key = ObjectIdentifier(button)
-        let work = DispatchWorkItem { [weak self, weak button] in
+        buttonResetTracker.schedule(key: key, delay: 1.5) { [weak button] in
             guard let button else { return }
-            self?.buttonResetWorkItems.removeValue(forKey: key)
             button.attributedTitle = NSAttributedString(string: "")
             button.title = originalTitle
             button.bezelColor = restoreBezelColor
             button.isEnabled = restoreEnabled()
         }
-        buttonResetWorkItems[key] = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
     private func updateExtractButtonsForSelection() {
@@ -920,13 +791,13 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         extractSelectedButton.keyEquivalent = ""
         extractAllButton.keyEquivalent = ""
 
-        if buttonResetWorkItems[ObjectIdentifier(extractSelectedButton)] == nil {
+        if !buttonResetTracker.contains(key: buttonKey(for: extractSelectedButton)) {
             extractSelectedButton.attributedTitle = NSAttributedString(string: "")
             extractSelectedButton.title = isCN ? "提取选中" : "Extract Selected"
             extractSelectedButton.bezelColor = nil
         }
 
-        if buttonResetWorkItems[ObjectIdentifier(extractAllButton)] == nil {
+        if !buttonResetTracker.contains(key: buttonKey(for: extractAllButton)) {
             extractAllButton.attributedTitle = NSAttributedString(string: "")
             extractAllButton.title = isCN ? "全部提取" : "Extract All"
             extractAllButton.bezelColor = .controlAccentColor
@@ -1048,7 +919,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         }
         let sameDir = archiveURL.deletingLastPathComponent()
         let originalTitle = ArchiveLocalization.isChinese ? "提取" : "Extract"
-        cancelButtonReset(for: button)
+        cancelButtonReset(for: button, nodePath: node.fullPath)
         button.bezelColor = nil
         button.attributedTitle = NSAttributedString(string: "")
         button.isEnabled = false
@@ -1065,7 +936,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
                 )
                 DispatchQueue.main.async {
                     if extracted != nil {
-                        self.showExtractedSuccess(on: button, originalTitle: originalTitle) { true }
+                        self.showExtractedSuccess(on: button, nodePath: node.fullPath, originalTitle: originalTitle) { true }
                     } else {
                         button.title = originalTitle
                         button.isEnabled = true
@@ -1117,25 +988,9 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
     // MARK: - Sorting & OutlineView
 
     private func sortNodes(_ nodes: inout [ArchiveNode]) {
-        nodes.sort { lhs, rhs in
-            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-            let ordered: ComparisonResult
-            switch sortKey {
-            case .name, .action:
-                ordered = lhs.name.localizedStandardCompare(rhs.name)
-            case .date:
-                ordered = (lhs.modifiedDate ?? .distantPast).compare(rhs.modifiedDate ?? .distantPast)
-            case .size:
-                ordered = lhs.size == rhs.size
-                    ? lhs.name.localizedStandardCompare(rhs.name)
-                    : (lhs.size < rhs.size ? .orderedAscending : .orderedDescending)
-            case .kind:
-                ordered = lhs.kindDescription.localizedStandardCompare(rhs.kindDescription)
-            }
-            return sortAscending ? (ordered == .orderedAscending) : (ordered == .orderedDescending)
-        }
-        for node in nodes where node.isDirectory {
-            sortNodes(&node.children)
+        nodes = ArchiveBrowserHelpers.sortedNodes(nodes, by: sortKey, ascending: sortAscending)
+        for idx in nodes.indices where nodes[idx].isDirectory {
+            sortNodes(&nodes[idx].children)
         }
     }
 
@@ -1157,7 +1012,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
     func outlineView(_ outlineView: NSOutlineView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard let descriptor = outlineView.sortDescriptors.first,
               let keyStr = descriptor.key,
-              let key = SortKey(rawValue: keyStr) else { return }
+              let key = ArchiveSortKey(rawValue: keyStr) else { return }
         sortKey = key
         sortAscending = descriptor.ascending
         sortNodes(&rootNodes)
@@ -1166,9 +1021,9 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
 
     private func updateActionButtonVisibility(forRow row: Int) {
         guard row >= 0, row < outlineView.numberOfRows else { return }
-        let actionColIndex = outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier(SortKey.action.rawValue))
+        let actionColIndex = outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier(ArchiveSortKey.action.rawValue))
         guard actionColIndex >= 0,
-              let cell = outlineView.view(atColumn: actionColIndex, row: row, makeIfNecessary: false) as? QLActionCellView else { return }
+              let cell = outlineView.view(atColumn: actionColIndex, row: row, makeIfNecessary: false) as? NeoActionCellView else { return }
         cell.setActionVisible(row == outlineView.hoveredRow)
     }
 
@@ -1217,9 +1072,9 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         guard let column = tableColumn, let node = item as? ArchiveNode else { return nil }
         let id = column.identifier
 
-        if id.rawValue == SortKey.action.rawValue {
-            let cell = outlineView.makeView(withIdentifier: id, owner: self) as? QLActionCellView ?? {
-                let c = QLActionCellView()
+        if id.rawValue == ArchiveSortKey.action.rawValue {
+            let cell = outlineView.makeView(withIdentifier: id, owner: self) as? NeoActionCellView ?? {
+                let c = NeoActionCellView()
                 c.identifier = id
                 return c
             }()
@@ -1233,24 +1088,24 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
             return cell
         }
 
-        if id.rawValue == SortKey.name.rawValue {
-            let cell = outlineView.makeView(withIdentifier: id, owner: self) as? QLTableCellView ?? makeNameCell(identifier: id)
-            cell.imageView?.image = iconForNode(node)
+        if id.rawValue == ArchiveSortKey.name.rawValue {
+            let cell = outlineView.makeView(withIdentifier: id, owner: self) as? NeoTableCellView ?? makeNameCell(identifier: id)
+            cell.imageView?.image = ArchiveIconCache.icon(for: node)
             cell.textField?.stringValue = node.isEncrypted ? "🔒 \(node.name)" : node.name
             cell.textField?.toolTip = node.fullPath
             cell.updateTextColor()
             return cell
         }
 
-        let isSize = (id.rawValue == SortKey.size.rawValue)
-        let cell = outlineView.makeView(withIdentifier: id, owner: self) as? QLTableCellView ?? makeTextCell(identifier: id, alignment: isSize ? .right : .left)
+        let isSize = (id.rawValue == ArchiveSortKey.size.rawValue)
+        let cell = outlineView.makeView(withIdentifier: id, owner: self) as? NeoTableCellView ?? makeTextCell(identifier: id, alignment: isSize ? .right : .left)
         switch id.rawValue {
-        case SortKey.date.rawValue:
-            cell.textField?.stringValue = node.modifiedDate.map { dateFormatter.string(from: $0) } ?? "--"
-        case SortKey.size.rawValue:
+        case ArchiveSortKey.date.rawValue:
+            cell.textField?.stringValue = node.modifiedDate.map { ArchiveFormatters.formatDate($0) } ?? "--"
+        case ArchiveSortKey.size.rawValue:
             cell.textField?.stringValue = (node.isDirectory && !node.isAppBundle && node.size == 0 && node.children.isEmpty)
-                ? "--" : byteFormatter.string(fromByteCount: node.size)
-        case SortKey.kind.rawValue:
+                ? "--" : ArchiveFormatters.formatBytes(node.size)
+        case ArchiveSortKey.kind.rawValue:
             cell.textField?.stringValue = node.kindDescription
         default:
             break
@@ -1259,35 +1114,8 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         return cell
     }
 
-    private func iconForNode(_ node: ArchiveNode) -> NSImage {
-        let key: String
-        if node.isAppBundle {
-            key = "__app__"
-        } else if node.isDirectory {
-            key = "__folder__"
-        } else {
-            let ext = (node.name as NSString).pathExtension.lowercased()
-            key = ext.isEmpty ? "__data__" : ext
-        }
-        if let cached = iconCache[key] { return cached }
-        let image: NSImage
-        if key == "__app__" {
-            image = NSWorkspace.shared.icon(for: .applicationBundle)
-        } else if key == "__folder__" {
-            image = NSWorkspace.shared.icon(for: .folder)
-        } else if key == "__data__" {
-            image = NSWorkspace.shared.icon(for: .data)
-        } else if let utType = UTType(filenameExtension: key) {
-            image = NSWorkspace.shared.icon(for: utType)
-        } else {
-            image = NSWorkspace.shared.icon(for: .data)
-        }
-        iconCache[key] = image
-        return image
-    }
-
-    private func makeNameCell(identifier: NSUserInterfaceItemIdentifier) -> QLTableCellView {
-        let cell = QLTableCellView()
+    private func makeNameCell(identifier: NSUserInterfaceItemIdentifier) -> NeoTableCellView {
+        let cell = NeoTableCellView()
         cell.identifier = identifier
         cell.isPrimary = true
 
@@ -1298,8 +1126,10 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         let textField = NSTextField(labelWithString: "")
         textField.translatesAutoresizingMaskIntoConstraints = false
         textField.font = NSFont.systemFont(ofSize: 14, weight: .regular)
-        textField.textColor = QLPreviewColors.primaryText
+        textField.textColor = NeoColors.primaryText
         textField.lineBreakMode = .byTruncatingMiddle
+        textField.isEditable = false
+        textField.isSelectable = false
 
         cell.addSubview(imageView)
         cell.addSubview(textField)
@@ -1318,17 +1148,19 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
         return cell
     }
 
-    private func makeTextCell(identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment) -> QLTableCellView {
-        let cell = QLTableCellView()
+    private func makeTextCell(identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment) -> NeoTableCellView {
+        let cell = NeoTableCellView()
         cell.identifier = identifier
         cell.isPrimary = false
 
         let textField = NSTextField(labelWithString: "")
         textField.translatesAutoresizingMaskIntoConstraints = false
         textField.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        textField.textColor = QLPreviewColors.secondaryText
+        textField.textColor = NeoColors.secondaryText
         textField.alignment = alignment
         textField.lineBreakMode = .byTruncatingTail
+        textField.isEditable = false
+        textField.isSelectable = false
 
         cell.addSubview(textField)
         cell.textField = textField

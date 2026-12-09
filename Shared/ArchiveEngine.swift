@@ -3,41 +3,71 @@ import Foundation
 import QuartzCore
 import UniformTypeIdentifiers
 
-final class ArchiveNode: NSObject {
-    let name: String
-    let fullPath: String
-    let isDirectory: Bool
-    var size: Int64
-    var modifiedDate: Date?
-    var isEncrypted: Bool
-    var children: [ArchiveNode] = []
+// MARK: - Models
 
-    var isAppBundle: Bool {
+public final class ArchiveNode: NSObject {
+    public let name: String
+    public let fullPath: String
+    public let isDirectory: Bool
+    public var size: Int64
+    public var modifiedDate: Date?
+    public var isEncrypted: Bool
+    public var isSymlink: Bool
+    public var isHardlink: Bool
+    public var symlinkTarget: String?
+    public var hardlinkTarget: String?
+    public var posixPermissions: mode_t
+    public var children: [ArchiveNode] = []
+
+    public var fileCount: Int = 0
+    public var folderCount: Int = 0
+    public var compressedFileCount: Int = 0
+    private var cachedKindDescription: String?
+
+    public var isAppBundle: Bool {
         isDirectory && name.lowercased().hasSuffix(".app")
     }
 
-    var kindDescription: String {
-        if isAppBundle {
-            return ArchiveLocalization.isChinese ? "应用程序" : "Application"
+    public var kindDescription: String {
+        if let cached = cachedKindDescription {
+            return cached
         }
-        if isDirectory {
-            return ArchiveLocalization.isChinese ? "文件夹" : "Folder"
+        let resolved: String
+        if isSymlink {
+            resolved = ArchiveLocalization.isChinese ? "替身" : "Alias"
+        } else if isAppBundle {
+            resolved = ArchiveLocalization.isChinese ? "应用程序" : "Application"
+        } else if isDirectory {
+            resolved = ArchiveLocalization.isChinese ? "文件夹" : "Folder"
+        } else {
+            let ext = (name as NSString).pathExtension.lowercased()
+            if ext.isEmpty {
+                resolved = ArchiveLocalization.isChinese ? "文稿" : "Document"
+            } else {
+                resolved = ArchiveIconCache.kindDescription(
+                    forFileName: name,
+                    isDirectory: false,
+                    isAppBundle: false,
+                    isSymlink: false
+                )
+            }
         }
-        let ext = (name as NSString).pathExtension.lowercased()
-        if !ext.isEmpty, let utType = UTType(filenameExtension: ext),
-           let desc = utType.localizedDescription, !desc.isEmpty {
-            return desc
-        }
-        return ArchiveLocalization.isChinese ? "文件" : "File"
+        cachedKindDescription = resolved
+        return resolved
     }
 
-    init(
+    public init(
         name: String,
         fullPath: String,
         isDirectory: Bool,
         size: Int64 = 0,
         modifiedDate: Date? = nil,
-        isEncrypted: Bool = false
+        isEncrypted: Bool = false,
+        isSymlink: Bool = false,
+        isHardlink: Bool = false,
+        symlinkTarget: String? = nil,
+        hardlinkTarget: String? = nil,
+        posixPermissions: mode_t = 0
     ) {
         self.name = name
         self.fullPath = fullPath
@@ -45,28 +75,55 @@ final class ArchiveNode: NSObject {
         self.size = size
         self.modifiedDate = modifiedDate
         self.isEncrypted = isEncrypted
+        self.isSymlink = isSymlink
+        self.isHardlink = isHardlink
+        self.symlinkTarget = symlinkTarget
+        self.hardlinkTarget = hardlinkTarget
+        self.posixPermissions = posixPermissions
+    }
+
+    public func deepCopy() -> ArchiveNode {
+        let copy = ArchiveNode(
+            name: name,
+            fullPath: fullPath,
+            isDirectory: isDirectory,
+            size: size,
+            modifiedDate: modifiedDate,
+            isEncrypted: isEncrypted,
+            isSymlink: isSymlink,
+            isHardlink: isHardlink,
+            symlinkTarget: symlinkTarget,
+            hardlinkTarget: hardlinkTarget,
+            posixPermissions: posixPermissions
+        )
+        copy.fileCount = fileCount
+        copy.folderCount = folderCount
+        copy.compressedFileCount = compressedFileCount
+        copy.cachedKindDescription = cachedKindDescription
+        copy.children = children.map { $0.deepCopy() }
+        return copy
     }
 }
 
-struct ArchiveParseResult {
-    let rootNodes: [ArchiveNode]
-    let fileCount: Int
-    let folderCount: Int
-    let totalUncompressedSize: Int64
-    let archiveFileSize: Int64
-    let isMetadataEncrypted: Bool
-    let hasEncryptedEntries: Bool
-    let errorMessage: String?
+public struct ArchiveParseResult {
+    public let rootNodes: [ArchiveNode]
+    public let fileCount: Int
+    public let folderCount: Int
+    public let totalUncompressedSize: Int64
+    public let archiveFileSize: Int64
+    public let isMetadataEncrypted: Bool
+    public let hasEncryptedEntries: Bool
+    public let errorMessage: String?
 }
 
-enum ArchiveFormat: String, CaseIterable {
+public enum ArchiveFormat: String, CaseIterable {
     case zip = "zip"
     case sevenZip = "7z"
     case tarGz = "tar.gz"
     case tarXz = "tar.xz"
     case tarBz2 = "tar.bz2"
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .zip: return "ZIP"
         case .sevenZip: return "7Z"
@@ -76,15 +133,15 @@ enum ArchiveFormat: String, CaseIterable {
         }
     }
 
-    var fileExtension: String { rawValue }
+    public var fileExtension: String { rawValue }
 }
 
-enum CompressionLevel: Int, CaseIterable {
+public enum CompressionLevel: Int, CaseIterable {
     case fast = 0
     case normal = 1
     case best = 2
 
-    var displayName: String {
+    public var displayName: String {
         if ArchiveLocalization.isChinese {
             switch self {
             case .fast: return "最快"
@@ -101,20 +158,43 @@ enum CompressionLevel: Int, CaseIterable {
     }
 }
 
-enum ArchiveLocalization {
-    static var isChinese: Bool {
-        guard let lang = Locale.preferredLanguages.first?.lowercased() else { return false }
-        return lang.hasPrefix("zh")
+public enum PassphraseCheckResult: Equatable {
+    case valid
+    case invalid
+    case indeterminate
+}
+
+public enum ArchiveError: LocalizedError {
+    case unsafePath(String)
+    case unsafeLink(String)
+    case entryNotFound(String)
+
+    public var errorDescription: String? {
+        let isCN = ArchiveLocalization.isChinese
+        switch self {
+        case .unsafePath(let path):
+            return isCN ? "检测到不安全的路径（阻止路径穿越）：\(path)" : "Blocked unsafe archive path: \(path)"
+        case .unsafeLink(let path):
+            return isCN ? "检测到越界或危险链接：\(path)" : "Blocked unsafe archive link: \(path)"
+        case .entryNotFound(let name):
+            return isCN ? "压缩包中未找到文件：\(name)" : "Entry not found in archive: \(name)"
+        }
     }
+}
 
-    static var nameColumn: String { isChinese ? "名称" : "Name" }
-    static var dateColumn: String { isChinese ? "修改日期" : "Date Modified" }
-    static var sizeColumn: String { isChinese ? "大小" : "Size" }
-    static var kindColumn: String { isChinese ? "种类" : "Kind" }
-    static var emptyArchive: String { isChinese ? "压缩包 (空文档)" : "Archive (Empty)" }
-    static var encryptedArchive: String { isChinese ? "文档已加密，需要密码才能查看！" : "Archive is encrypted and requires a password!" }
+// MARK: - Localization Helpers
 
-    static func copiedToastMessage(urls: [URL]) -> String {
+public enum ArchiveLocalization {
+    public static var isChinese: Bool { ArchiveLocalizationBase.isChinese }
+
+    public static var nameColumn: String { isChinese ? "名称" : "Name" }
+    public static var dateColumn: String { isChinese ? "修改日期" : "Date Modified" }
+    public static var sizeColumn: String { isChinese ? "大小" : "Size" }
+    public static var kindColumn: String { isChinese ? "种类" : "Kind" }
+    public static var emptyArchive: String { isChinese ? "压缩包 (空文档)" : "Archive (Empty)" }
+    public static var encryptedArchive: String { isChinese ? "文档已加密，需要密码才能查看！" : "Archive is encrypted and requires a password!" }
+
+    public static func copiedToastMessage(urls: [URL]) -> String {
         if urls.count == 1 {
             let name = urls[0].lastPathComponent
             return isChinese ? "已复制「\(name)」" : "Copied \"\(name)\""
@@ -122,7 +202,7 @@ enum ArchiveLocalization {
         return isChinese ? "已复制 \(urls.count) 个项目" : "Copied \(urls.count) items"
     }
 
-    static func summaryAttributedText(
+    public static func summaryAttributedText(
         archiveSize: Int64,
         originalSize: Int64,
         fileCount: Int,
@@ -145,10 +225,8 @@ enum ArchiveLocalization {
             return NSAttributedString(string: emptyArchive, attributes: secondaryAttrs)
         }
 
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        let archiveStr = formatter.string(fromByteCount: archiveSize)
-        let originalStr = formatter.string(fromByteCount: originalSize)
+        let archiveStr = ArchiveFormatters.formatBytes(archiveSize)
+        let originalStr = ArchiveFormatters.formatBytes(originalSize)
 
         let countText: String
         if isChinese {
@@ -173,7 +251,7 @@ enum ArchiveLocalization {
         return out
     }
 
-    static func selectionAttributedText(
+    public static func selectionAttributedText(
         selectedCount: Int,
         selectedSize: Int64,
         totalItems: Int,
@@ -192,10 +270,8 @@ enum ArchiveLocalization {
             .foregroundColor: NSColor.tertiaryLabelColor
         ]
 
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        let selSizeStr = formatter.string(fromByteCount: selectedSize)
-        let archiveStr = formatter.string(fromByteCount: archiveSize)
+        let selSizeStr = ArchiveFormatters.formatBytes(selectedSize)
+        let archiveStr = ArchiveFormatters.formatBytes(archiveSize)
 
         let left: String
         let right: String
@@ -214,26 +290,28 @@ enum ArchiveLocalization {
     }
 }
 
-enum ExtractionConflictResolution {
+// MARK: - Conflict & Password Prompts
+
+public enum ExtractionConflictResolution {
     case replace
     case keepBoth
     case skip
     case cancel
 }
 
-struct ExtractionCancelledError: Error {}
+public struct ExtractionCancelledError: Error {}
 
-final class ExtractionConflictPrompter {
+public final class ExtractionConflictPrompter {
     private weak var window: NSWindow?
     private let allowMultiple: Bool
     private var rememberedResolution: ExtractionConflictResolution?
 
-    init(window: NSWindow? = nil, allowMultiple: Bool = false) {
+    public init(window: NSWindow? = nil, allowMultiple: Bool = false) {
         self.window = window
         self.allowMultiple = allowMultiple
     }
 
-    func resolveConflict(for existingURL: URL) -> ExtractionConflictResolution {
+    public func resolveConflict(for existingURL: URL) -> ExtractionConflictResolution {
         if let remembered = rememberedResolution {
             return remembered
         }
@@ -334,8 +412,8 @@ final class ExtractionConflictPrompter {
     }
 }
 
-final class ArchivePasswordPrompter {
-    static func prompt(
+public enum ArchivePasswordPrompter {
+    public static func prompt(
         archiveName: String,
         window: NSWindow? = nil,
         reason: String? = nil,
@@ -383,7 +461,7 @@ final class ArchivePasswordPrompter {
         return result
     }
 
-    static func promptAndVerify(
+    public static func promptAndVerify(
         archiveURL: URL,
         window: NSWindow? = nil,
         customReason: String? = nil,
@@ -415,44 +493,26 @@ final class ArchivePasswordPrompter {
     }
 }
 
-enum ArchiveEngine {
-    static let supportedExtensions: Set<String> = [
-        // Standard archive formats
-        "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2",
-        "xz", "txz", "lzma", "zst", "zstd", "iso", "lha", "lzh",
-        "cab", "cpio", "xar", "z", "arc", "pax",
-        // ZIP-based container formats (supported on demand, not default handler)
-        "jar", "war", "ear", "apk", "ipa", "xpi", "crx", "epub", "cbz",
-        "docx", "xlsx", "pptx", "odt", "ods", "odp", "nupkg", "whl", "vsix"
-    ]
+// MARK: - Archive Engine
 
-    static func isSupportedArchive(url: URL) -> Bool {
-        let ext = url.pathExtension.lowercased()
-        return supportedExtensions.contains(ext)
+public enum ArchiveEngine {
+    private static let ioBufferSize = 256 * 1024
+
+    public static var supportedExtensions: Set<String> { ArchiveFormats.supportedExtensions }
+
+    public static func isSupportedArchive(url: URL) -> Bool {
+        ArchiveFormats.isSupportedArchive(url: url)
     }
 
-    static func isZipArchive(url: URL) -> Bool {
-        let ext = url.pathExtension.lowercased()
-        let zipLike: Set<String> = [
-            "zip", "jar", "war", "ear", "apk", "ipa", "xpi", "crx", "epub", "cbz",
-            "docx", "xlsx", "pptx", "odt", "ods", "odp", "nupkg", "whl", "vsix"
-        ]
-        return zipLike.contains(ext)
+    public static func isZipArchive(url: URL) -> Bool {
+        ArchiveFormats.isZipArchive(url: url)
     }
 
-    static func baseFolderName(for url: URL) -> String {
-        let name = url.lastPathComponent
-        let lower = name.lowercased()
-        let doubleExts = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.lzma", ".tar.zst", ".tar.z"]
-        for ext in doubleExts where lower.hasSuffix(ext) {
-            let trimmed = String(name.dropLast(ext.count))
-            if !trimmed.isEmpty { return trimmed }
-        }
-        let single = (name as NSString).deletingPathExtension
-        return single.isEmpty ? name : single
+    public static func baseFolderName(for url: URL) -> String {
+        ArchiveFormats.baseFolderName(for: url)
     }
 
-    static func uniqueDestinationURL(in dir: URL, filename: String) -> URL {
+    public static func uniqueDestinationURL(in dir: URL, filename: String) -> URL {
         let fm = FileManager.default
         var candidate = dir.appendingPathComponent(filename)
         if !fm.fileExists(atPath: candidate.path) {
@@ -470,61 +530,96 @@ enum ArchiveEngine {
         return dir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
     }
 
-    static func isPasswordError(_ error: Error) -> Bool {
+    public static func isPasswordError(_ error: Error) -> Bool {
         let msg = error.localizedDescription.lowercased()
         return msg.contains("passphrase")
             || msg.contains("password")
             || msg.contains("encrypt")
+            || msg.contains("wrong key")
+            || msg.contains("mac failed")
             || msg.contains("密码")
     }
 
-    static func verifyPassphrase(archiveURL: URL, passphrase: String) -> Bool {
+    /// Probes whether `passphrase` decrypts encrypted entries without falsely accepting 0-byte files or partial truncated reads.
+    public static func verifyPassphraseResult(archiveURL: URL, passphrase: String) -> PassphraseCheckResult {
         let accessed = archiveURL.startAccessingSecurityScopedResource()
         defer { if accessed { archiveURL.stopAccessingSecurityScopedResource() } }
 
-        guard let archive = archive_read_new() else { return false }
+        guard let archive = archive_read_new() else { return .invalid }
         defer { archive_read_free(archive) }
 
         archive_read_support_filter_all(archive)
         archive_read_support_format_all(archive)
+        archive_read_support_format_raw(archive)
         passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
 
         let openResult = archiveURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
-        guard openResult == ARCHIVE_OK else { return false }
+        guard openResult == ARCHIVE_OK else { return .invalid }
 
         var entryPtr: OpaquePointer?
-        var sawAnyEntry = false
-        var buffer = [UInt8](repeating: 0, count: 4096)
+        var sawEncryptedEntry = false
+        var sawZeroByteOnly = false
+        var buffer = [UInt8](repeating: 0, count: 65_536)
 
         while true {
             let r = archive_read_next_header(archive, &entryPtr)
-            if r == ARCHIVE_EOF { break }
+            if r == ARCHIVE_EOF {
+                if !sawEncryptedEntry {
+                    return .indeterminate
+                }
+                return sawZeroByteOnly ? .indeterminate : .invalid
+            }
+            if r == ARCHIVE_RETRY { continue }
             if r < ARCHIVE_WARN {
-                return false
+                return .invalid
             }
             guard let entry = entryPtr else { continue }
-            sawAnyEntry = true
 
             let fileType = archive_entry_filetype(entry) & UInt32(AE_IFMT)
             let isReg = (fileType == UInt32(AE_IFREG))
-            let isEnc = archive_entry_is_encrypted(entry) != 0
+            let isEnc = (archive_entry_is_encrypted(entry) != 0) || (archive_entry_is_metadata_encrypted(entry) != 0)
+            if isEnc { sawEncryptedEntry = true }
+
             if isReg && isEnc {
-                let bytesRead = buffer.withUnsafeMutableBytes { rawBuf in
-                    archive_read_data(archive, rawBuf.baseAddress, rawBuf.count)
+                var totalRead = 0
+                var failed = false
+                while true {
+                    let bytesRead = buffer.withUnsafeMutableBytes { rawBuf in
+                        archive_read_data(archive, rawBuf.baseAddress, rawBuf.count)
+                    }
+                    if bytesRead < 0 {
+                        failed = true
+                        break
+                    }
+                    if bytesRead == 0 {
+                        break
+                    }
+                    totalRead += bytesRead
                 }
-                if bytesRead < 0 {
-                    return false
+                if failed {
+                    return .invalid
                 }
-                return true
+                if totalRead > 0 {
+                    return .valid
+                }
+                sawZeroByteOnly = true
+            } else {
+                _ = archive_read_data_skip(archive)
             }
-            archive_read_data_skip(archive)
         }
-        return sawAnyEntry
+    }
+
+    public static func verifyPassphrase(archiveURL: URL, passphrase: String) -> Bool {
+        let status = verifyPassphraseResult(archiveURL: archiveURL, passphrase: passphrase)
+        return status == .valid || status == .indeterminate
     }
 
     // MARK: - Read
 
-    static func read(url: URL, passphrase: String? = nil, maxEntries: Int = 60_000) -> ArchiveParseResult {
+    public static func read(url: URL, passphrase: String? = nil, maxEntries: Int = 60_000) -> ArchiveParseResult {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
         let archiveFileSize: Int64 = {
             if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                let size = attrs[.size] as? NSNumber {
@@ -545,6 +640,7 @@ enum ArchiveEngine {
 
         archive_read_support_filter_all(archive)
         archive_read_support_format_all(archive)
+        archive_read_support_format_raw(archive)
         if let passphrase, !passphrase.isEmpty {
             passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
         }
@@ -564,22 +660,23 @@ enum ArchiveEngine {
 
         let virtualRoot = ArchiveNode(name: "", fullPath: "", isDirectory: true)
         var nodeMap: [String: ArchiveNode] = ["": virtualRoot]
+        var fileKeys = Set<String>()
         var hasEncryptedEntries = false
         var isMetadataEncrypted = false
         var entryCount = 0
         var lastError: String?
+        var handledRawName = false
 
         var entryPtr: OpaquePointer?
         while entryCount < maxEntries {
             let r = archive_read_next_header(archive, &entryPtr)
             if r == ARCHIVE_EOF { break }
+            if r == ARCHIVE_RETRY { continue }
             if r < ARCHIVE_WARN {
                 if let cErr = archive_error_string(archive) {
                     let msg = String(cString: cErr)
                     lastError = msg
-                    if msg.localizedCaseInsensitiveContains("encrypt") ||
-                       msg.localizedCaseInsensitiveContains("passphrase") ||
-                       msg.localizedCaseInsensitiveContains("password") {
+                    if isPassphraseErrorMessage(msg) {
                         isMetadataEncrypted = true
                     }
                 }
@@ -597,18 +694,41 @@ enum ArchiveEngine {
             }
 
             guard let rawPath = decodePathname(entry: entry) else {
-                archive_read_data_skip(archive)
+                _ = archive_read_data_skip(archive)
                 continue
             }
 
-            let normalized = normalizePath(rawPath)
-            if normalized.isEmpty || shouldIgnorePath(normalized) {
-                archive_read_data_skip(archive)
+            guard let classified = classifyRawPath(rawPath) else {
+                // Traversal paths are skipped from browsing tree and blocked on extraction.
+                _ = archive_read_data_skip(archive)
+                continue
+            }
+            if classified.isDotRoot {
+                _ = archive_read_data_skip(archive)
+                continue
+            }
+
+            var normalized = classified.path
+            if archive_format(archive) == ARCHIVE_FORMAT_RAW && !handledRawName && (normalized == "data" || normalized.isEmpty) {
+                let derived = baseFolderName(for: url)
+                normalized = derived.isEmpty ? "data" : derived
+                handledRawName = true
+            }
+
+            if shouldIgnorePath(normalized) {
+                _ = archive_read_data_skip(archive)
                 continue
             }
 
             let fileType = archive_entry_filetype(entry) & UInt32(AE_IFMT)
-            let isDir = (fileType == UInt32(AE_IFDIR)) || rawPath.hasSuffix("/")
+            let isSymlink = (fileType == UInt32(AE_IFLNK))
+            let isDir = !isSymlink && ((fileType == UInt32(AE_IFDIR)) || rawPath.hasSuffix("/"))
+            let symlinkTarget = isSymlink ? decodeSymlink(entry: entry) : nil
+            let hardlinkRaw = decodeHardlink(entry: entry)
+            let hardlinkNormalized = hardlinkRaw.flatMap { classifyRawPath($0)?.path }
+            let isHardlink = !isSymlink && !isDir && (hardlinkNormalized != nil && !hardlinkNormalized!.isEmpty)
+            let perm = archive_entry_perm(entry)
+
             let size = archive_entry_size_is_set(entry) != 0 ? max(0, archive_entry_size(entry)) : 0
             let mtime: Date? = archive_entry_mtime_is_set(entry) != 0
                 ? Date(timeIntervalSince1970: TimeInterval(archive_entry_mtime(entry)))
@@ -620,10 +740,16 @@ enum ArchiveEngine {
                 size: isDir ? 0 : size,
                 modifiedDate: mtime,
                 isEncrypted: entryEncrypted,
-                into: &nodeMap
+                isSymlink: isSymlink,
+                isHardlink: isHardlink,
+                symlinkTarget: symlinkTarget,
+                hardlinkTarget: hardlinkNormalized,
+                posixPermissions: perm,
+                into: &nodeMap,
+                fileKeys: &fileKeys
             )
 
-            archive_read_data_skip(archive)
+            _ = archive_read_data_skip(archive)
         }
 
         if archive_read_has_encrypted_entries(archive) > 0 {
@@ -655,9 +781,9 @@ enum ArchiveEngine {
         )
     }
 
-    // MARK: - Extract
+    // MARK: - Extraction
 
-    static func extract(
+    public static func extract(
         archiveURL: URL,
         node: ArchiveNode,
         to destinationURL: URL,
@@ -666,6 +792,21 @@ enum ArchiveEngine {
         let accessed = archiveURL.startAccessingSecurityScopedResource()
         defer { if accessed { archiveURL.stopAccessingSecurityScopedResource() } }
 
+        let fm = FileManager.default
+        if node.isDirectory {
+            try fm.createDirectory(at: destinationURL, withIntermediateDirectories: true)
+        } else {
+            try fm.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        let sandboxRoot = node.isDirectory ? destinationURL : destinationURL.deletingLastPathComponent()
+        let canonicalRoot = resolveCanonicalPath(sandboxRoot.path)
+
+        guard let cleanNodeClass = classifyRawPath(node.fullPath), !cleanNodeClass.isDotRoot else {
+            throw ArchiveError.unsafePath(node.fullPath)
+        }
+        let targetPath = cleanNodeClass.path
+        let targetPrefix = targetPath + "/"
+
         guard let archive = archive_read_new() else {
             throw makeError("Failed to create archive reader", code: 1)
         }
@@ -673,6 +814,7 @@ enum ArchiveEngine {
 
         archive_read_support_filter_all(archive)
         archive_read_support_format_all(archive)
+        archive_read_support_format_raw(archive)
         if let passphrase, !passphrase.isEmpty {
             passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
         }
@@ -682,30 +824,40 @@ enum ArchiveEngine {
             throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Unable to open archive", code: 2)
         }
 
-        let fm = FileManager.default
-        if node.isDirectory {
-            try fm.createDirectory(at: destinationURL, withIntermediateDirectories: true)
-        }
-
-        let targetPath = node.fullPath
-        let targetPrefix = targetPath + "/"
-        var extractedAny = false
+        var buffer = [UInt8](repeating: 0, count: ioBufferSize)
         var entryPtr: OpaquePointer?
+        var extractedAny = false
+        var deferredHardlinkTarget: String?
+        var handledRawName = false
 
         while true {
             let r = archive_read_next_header(archive, &entryPtr)
             if r == ARCHIVE_EOF { break }
+            if r == ARCHIVE_RETRY { continue }
             if r < ARCHIVE_WARN {
                 throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Archive read error", code: 3)
             }
             guard let entry = entryPtr, let rawPath = decodePathname(entry: entry) else {
-                archive_read_data_skip(archive)
+                _ = archive_read_data_skip(archive)
                 continue
             }
 
-            let normalized = normalizePath(rawPath)
-            if normalized.isEmpty || shouldIgnorePath(normalized) {
-                archive_read_data_skip(archive)
+            guard let classified = classifyRawPath(rawPath) else {
+                throw ArchiveError.unsafePath(rawPath)
+            }
+            if classified.isDotRoot {
+                _ = archive_read_data_skip(archive)
+                continue
+            }
+
+            var normalized = classified.path
+            if archive_format(archive) == ARCHIVE_FORMAT_RAW && !handledRawName && (normalized == "data" || normalized.isEmpty) {
+                let derived = baseFolderName(for: archiveURL)
+                normalized = derived.isEmpty ? "data" : derived
+                handledRawName = true
+            }
+            if shouldIgnorePath(normalized) {
+                _ = archive_read_data_skip(archive)
                 continue
             }
 
@@ -715,48 +867,84 @@ enum ArchiveEngine {
 
             if !node.isDirectory {
                 if normalized == targetPath && !isDir {
+                    if let hardRaw = decodeHardlink(entry: entry), !hardRaw.isEmpty {
+                        // Hardlink target sits at hardRaw in the archive; extract its payload directly to destinationURL!
+                        guard let hardClass = classifyRawPath(hardRaw), !hardClass.isDotRoot else {
+                            throw ArchiveError.unsafeLink("\(normalized) -> \(hardRaw)")
+                        }
+                        deferredHardlinkTarget = hardClass.path
+                        _ = archive_read_data_skip(archive)
+                        break
+                    }
                     try extractEntry(
                         archive: archive,
                         entry: entry,
+                        normArchivePath: normalized,
                         to: destinationURL,
+                        canonicalRoot: canonicalRoot,
                         isSymlink: isSymlink,
                         hardlinkRoot: nil,
-                        stripPrefix: nil
+                        stripPrefix: nil,
+                        buffer: &buffer
                     )
                     extractedAny = true
                     break
                 } else {
-                    archive_read_data_skip(archive)
+                    _ = archive_read_data_skip(archive)
                 }
             } else if normalized.hasPrefix(targetPrefix) {
                 let relative = String(normalized.dropFirst(targetPrefix.count))
-                let safeComponents = relative.split(separator: "/").filter { $0 != ".." && $0 != "." }
-                guard !safeComponents.isEmpty else {
-                    archive_read_data_skip(archive)
+                guard let relClass = classifyRawPath(relative) else {
+                    throw ArchiveError.unsafePath(relative)
+                }
+                if relClass.isDotRoot {
+                    _ = archive_read_data_skip(archive)
                     continue
                 }
-                var itemURL = destinationURL
-                for comp in safeComponents {
-                    itemURL.appendPathComponent(String(comp))
-                }
+                let itemURL = try resolveSafeDestinationURL(
+                    relativePath: relClass.path,
+                    destinationRoot: destinationURL,
+                    canonicalRoot: canonicalRoot,
+                    isDirectory: isDir
+                )
                 if isDir {
-                    try fm.createDirectory(at: itemURL, withIntermediateDirectories: true)
-                    archive_read_data_skip(archive)
+                    try ensureSafeDirectoryChain(relativePath: relClass.path, destinationRoot: destinationURL, canonicalRoot: canonicalRoot)
+                    _ = archive_read_data_skip(archive)
                 } else {
-                    try fm.createDirectory(at: itemURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try ensureSafeDirectoryChain(
+                        relativePath: (relClass.path as NSString).deletingLastPathComponent,
+                        destinationRoot: destinationURL,
+                        canonicalRoot: canonicalRoot
+                    )
                     try extractEntry(
                         archive: archive,
                         entry: entry,
+                        normArchivePath: normalized,
                         to: itemURL,
+                        canonicalRoot: canonicalRoot,
                         isSymlink: isSymlink,
                         hardlinkRoot: destinationURL,
-                        stripPrefix: targetPrefix
+                        stripPrefix: targetPrefix,
+                        buffer: &buffer
                     )
                 }
                 extractedAny = true
             } else {
-                archive_read_data_skip(archive)
+                _ = archive_read_data_skip(archive)
             }
+        }
+
+        // Fallback pass for single-file TAR hardlink extraction: pull the target file's bytes into destinationURL
+        if !extractedAny, let hardTarget = deferredHardlinkTarget {
+            try extractRawTargetBytes(
+                archiveURL: archiveURL,
+                archiveTargetPath: hardTarget,
+                to: destinationURL,
+                canonicalRoot: canonicalRoot,
+                passphrase: passphrase,
+                buffer: &buffer
+            )
+            extractedAny = true
         }
 
         if !node.isDirectory && !extractedAny {
@@ -764,7 +952,242 @@ enum ArchiveEngine {
         }
     }
 
-    static func singleTopLevelFolderName(
+    private static func extractRawTargetBytes(
+        archiveURL: URL,
+        archiveTargetPath: String,
+        to destinationURL: URL,
+        canonicalRoot: String,
+        passphrase: String?,
+        buffer: inout [UInt8]
+    ) throws {
+        guard let archive = archive_read_new() else {
+            throw makeError("Failed to create archive reader", code: 1)
+        }
+        defer { archive_read_free(archive) }
+
+        archive_read_support_filter_all(archive)
+        archive_read_support_format_all(archive)
+        archive_read_support_format_raw(archive)
+        if let passphrase, !passphrase.isEmpty {
+            passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
+        }
+        let openResult = archiveURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
+        guard openResult == ARCHIVE_OK else {
+            throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Unable to open archive", code: 2)
+        }
+
+        var entryPtr: OpaquePointer?
+        while true {
+            let r = archive_read_next_header(archive, &entryPtr)
+            if r == ARCHIVE_EOF { break }
+            if r == ARCHIVE_RETRY { continue }
+            if r < ARCHIVE_WARN {
+                throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Archive read error", code: 3)
+            }
+            guard let entry = entryPtr, let rawPath = decodePathname(entry: entry),
+                  let cls = classifyRawPath(rawPath), !cls.isDotRoot else {
+                _ = archive_read_data_skip(archive)
+                continue
+            }
+            if cls.path == archiveTargetPath {
+                let fileType = archive_entry_filetype(entry) & UInt32(AE_IFMT)
+                if fileType != UInt32(AE_IFREG) {
+                    throw ArchiveError.unsafeLink("Hardlink target is not regular: \(archiveTargetPath)")
+                }
+                try extractEntry(
+                    archive: archive,
+                    entry: entry,
+                    normArchivePath: cls.path,
+                    to: destinationURL,
+                    canonicalRoot: canonicalRoot,
+                    isSymlink: false,
+                    hardlinkRoot: nil,
+                    stripPrefix: nil,
+                    buffer: &buffer
+                )
+                return
+            }
+            _ = archive_read_data_skip(archive)
+        }
+        throw ArchiveError.entryNotFound(archiveTargetPath)
+    }
+
+    /// Single-pass extraction of multiple selected nodes into `destinationDir`, preserving relative names under `destinationDir`.
+    public static func extractNodes(
+        archiveURL: URL,
+        nodes: [ArchiveNode],
+        destinationDir: URL,
+        passphrase: String? = nil,
+        shouldIgnoreResourceForks: Bool = false
+    ) throws -> [URL] {
+        guard !nodes.isEmpty else { return [] }
+        let accessed = archiveURL.startAccessingSecurityScopedResource()
+        defer { if accessed { archiveURL.stopAccessingSecurityScopedResource() } }
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+        let canonicalRoot = resolveCanonicalPath(destinationDir.path)
+
+        var nodeSpecs: [(node: ArchiveNode, normPath: String, prefix: String, destBase: URL)] = []
+        var exactFileMap: [String: URL] = [:]
+        var hardlinkLookups: [(targetArchivePath: String, destURL: URL)] = []
+
+        for n in nodes {
+            guard let cls = classifyRawPath(n.fullPath), !cls.isDotRoot else {
+                throw ArchiveError.unsafePath(n.fullPath)
+            }
+            let destBase = destinationDir.appendingPathComponent(n.name)
+            if n.isDirectory {
+                try fm.createDirectory(at: destBase, withIntermediateDirectories: true)
+                nodeSpecs.append((n, cls.path, cls.path + "/", destBase))
+            } else {
+                exactFileMap[cls.path] = destBase
+                nodeSpecs.append((n, cls.path, "", destBase))
+            }
+        }
+
+        guard let archive = archive_read_new() else {
+            throw makeError("Failed to create archive reader", code: 1)
+        }
+        defer { archive_read_free(archive) }
+
+        archive_read_support_filter_all(archive)
+        archive_read_support_format_all(archive)
+        archive_read_support_format_raw(archive)
+        if let passphrase, !passphrase.isEmpty {
+            passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
+        }
+
+        let openResult = archiveURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
+        guard openResult == ARCHIVE_OK else {
+            throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Unable to open archive", code: 2)
+        }
+
+        var buffer = [UInt8](repeating: 0, count: ioBufferSize)
+        var entryPtr: OpaquePointer?
+        var handledRawName = false
+        var producedURLs: [URL] = []
+
+        while true {
+            let r = archive_read_next_header(archive, &entryPtr)
+            if r == ARCHIVE_EOF { break }
+            if r == ARCHIVE_RETRY { continue }
+            if r < ARCHIVE_WARN {
+                throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Archive read error", code: 3)
+            }
+            guard let entry = entryPtr, let rawPath = decodePathname(entry: entry) else {
+                _ = archive_read_data_skip(archive)
+                continue
+            }
+            guard let cls = classifyRawPath(rawPath) else {
+                throw ArchiveError.unsafePath(rawPath)
+            }
+            if cls.isDotRoot {
+                _ = archive_read_data_skip(archive)
+                continue
+            }
+
+            var normalized = cls.path
+            if archive_format(archive) == ARCHIVE_FORMAT_RAW && !handledRawName && (normalized == "data" || normalized.isEmpty) {
+                let derived = baseFolderName(for: archiveURL)
+                normalized = derived.isEmpty ? "data" : derived
+                handledRawName = true
+            }
+            if shouldIgnoreResourceForks && shouldIgnorePath(normalized) {
+                _ = archive_read_data_skip(archive)
+                continue
+            }
+
+            let fileType = archive_entry_filetype(entry) & UInt32(AE_IFMT)
+            let isSymlink = (fileType == UInt32(AE_IFLNK))
+            let isDir = !isSymlink && ((fileType == UInt32(AE_IFDIR)) || rawPath.hasSuffix("/"))
+
+            if !isDir, let destURL = exactFileMap[normalized] {
+                if let hardRaw = decodeHardlink(entry: entry), !hardRaw.isEmpty,
+                   let hCls = classifyRawPath(hardRaw), !hCls.isDotRoot {
+                    hardlinkLookups.append((hCls.path, destURL))
+                    _ = archive_read_data_skip(archive)
+                } else {
+                    try ensureSafeDirectoryChain(
+                        relativePath: "",
+                        destinationRoot: destinationDir,
+                        canonicalRoot: canonicalRoot
+                    )
+                    try extractEntry(
+                        archive: archive,
+                        entry: entry,
+                        normArchivePath: normalized,
+                        to: destURL,
+                        canonicalRoot: canonicalRoot,
+                        isSymlink: isSymlink,
+                        hardlinkRoot: nil,
+                        stripPrefix: nil,
+                        buffer: &buffer
+                    )
+                    producedURLs.append(destURL)
+                }
+                continue
+            }
+
+            var matchedDir = false
+            for spec in nodeSpecs where !spec.prefix.isEmpty && normalized.hasPrefix(spec.prefix) {
+                let relative = String(normalized.dropFirst(spec.prefix.count))
+                guard let relCls = classifyRawPath(relative) else {
+                    throw ArchiveError.unsafePath(relative)
+                }
+                if relCls.isDotRoot { continue }
+
+                let itemURL = try resolveSafeDestinationURL(
+                    relativePath: relCls.path,
+                    destinationRoot: spec.destBase,
+                    canonicalRoot: resolveCanonicalPath(spec.destBase.path),
+                    isDirectory: isDir
+                )
+                let baseCanonical = resolveCanonicalPath(spec.destBase.path)
+                if isDir {
+                    try ensureSafeDirectoryChain(relativePath: relCls.path, destinationRoot: spec.destBase, canonicalRoot: baseCanonical)
+                } else {
+                    try ensureSafeDirectoryChain(
+                        relativePath: (relCls.path as NSString).deletingLastPathComponent,
+                        destinationRoot: spec.destBase,
+                        canonicalRoot: baseCanonical
+                    )
+                    try extractEntry(
+                        archive: archive,
+                        entry: entry,
+                        normArchivePath: normalized,
+                        to: itemURL,
+                        canonicalRoot: baseCanonical,
+                        isSymlink: isSymlink,
+                        hardlinkRoot: spec.destBase,
+                        stripPrefix: spec.prefix,
+                        buffer: &buffer
+                    )
+                }
+                matchedDir = true
+                break
+            }
+            if !matchedDir {
+                _ = archive_read_data_skip(archive)
+            }
+        }
+
+        for item in hardlinkLookups {
+            try extractRawTargetBytes(
+                archiveURL: archiveURL,
+                archiveTargetPath: item.targetArchivePath,
+                to: item.destURL,
+                canonicalRoot: canonicalRoot,
+                passphrase: passphrase,
+                buffer: &buffer
+            )
+            producedURLs.append(item.destURL)
+        }
+
+        return producedURLs
+    }
+
+    public static func singleTopLevelFolderName(
         archiveURL: URL,
         passphrase: String? = nil
     ) throws -> String? {
@@ -778,6 +1201,7 @@ enum ArchiveEngine {
 
         archive_read_support_filter_all(archive)
         archive_read_support_format_all(archive)
+        archive_read_support_format_raw(archive)
         if let passphrase, !passphrase.isEmpty {
             passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
         }
@@ -793,23 +1217,30 @@ enum ArchiveEngine {
         while true {
             let r = archive_read_next_header(archive, &entryPtr)
             if r == ARCHIVE_EOF { break }
+            if r == ARCHIVE_RETRY { continue }
             if r < ARCHIVE_WARN {
                 throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Archive read error", code: 3)
             }
             guard let entry = entryPtr, let rawPath = decodePathname(entry: entry) else {
-                archive_read_data_skip(archive)
+                _ = archive_read_data_skip(archive)
                 continue
             }
 
-            let normalized = normalizePath(rawPath)
-            if normalized.isEmpty || shouldIgnorePath(normalized) {
-                archive_read_data_skip(archive)
+            if archive_format(archive) == ARCHIVE_FORMAT_RAW {
+                return nil
+            }
+
+            guard let cls = classifyRawPath(rawPath) else {
+                throw ArchiveError.unsafePath(rawPath)
+            }
+            if cls.isDotRoot || shouldIgnorePath(cls.path) {
+                _ = archive_read_data_skip(archive)
                 continue
             }
 
-            let safeComponents = normalized.split(separator: "/").filter { $0 != ".." && $0 != "." }
+            let safeComponents = cls.path.split(separator: "/")
             guard let firstComponent = safeComponents.first else {
-                archive_read_data_skip(archive)
+                _ = archive_read_data_skip(archive)
                 continue
             }
 
@@ -828,38 +1259,75 @@ enum ArchiveEngine {
                 singleFolderName = topName
             }
 
-            archive_read_data_skip(archive)
+            _ = archive_read_data_skip(archive)
         }
 
         return singleFolderName
     }
 
     @discardableResult
-    static func extractAllSmart(
+    public static func extractAllSmart(
         archiveURL: URL,
         into parentDir: URL,
         passphrase: String? = nil,
         onConflict: ((URL) -> ExtractionConflictResolution)? = nil
     ) throws -> URL? {
-        let singleFolder = try singleTopLevelFolderName(archiveURL: archiveURL, passphrase: passphrase)
-        let folderName = singleFolder ?? baseFolderName(for: archiveURL)
-        let desiredURL = parentDir.appendingPathComponent(folderName)
-        return try extractWithConflictHandling(
-            desiredURL: desiredURL,
-            in: parentDir,
-            onConflict: onConflict
-        ) { targetURL in
-            try extractAll(
-                archiveURL: archiveURL,
-                to: targetURL,
-                passphrase: passphrase,
-                stripTopLevelComponent: singleFolder
-            )
+        let fm = FileManager.default
+        let stageDir = parentDir.appendingPathComponent(".NeoZip-stage-\(UUID().uuidString)")
+        try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: stageDir) }
+
+        try extractAll(
+            archiveURL: archiveURL,
+            to: stageDir,
+            passphrase: passphrase,
+            stripTopLevelComponent: nil
+        )
+
+        let topItems = try fm.contentsOfDirectory(at: stageDir, includingPropertiesForKeys: nil, options: [])
+            .filter { !shouldIgnorePath($0.lastPathComponent) }
+
+        let payloadURL: URL
+        let desiredName: String
+        if topItems.count == 1 {
+            var st = stat()
+            if lstat(topItems[0].path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR {
+                payloadURL = topItems[0]
+                desiredName = topItems[0].lastPathComponent
+            } else {
+                payloadURL = stageDir
+                desiredName = baseFolderName(for: archiveURL)
+            }
+        } else {
+            payloadURL = stageDir
+            desiredName = baseFolderName(for: archiveURL)
+        }
+
+        let desiredURL = parentDir.appendingPathComponent(desiredName)
+        if !fm.fileExists(atPath: desiredURL.path) {
+            try fm.moveItem(at: payloadURL, to: desiredURL)
+            return desiredURL
+        }
+
+        let resolution = onConflict?(desiredURL) ?? .keepBoth
+        switch resolution {
+        case .cancel:
+            throw ExtractionCancelledError()
+        case .skip:
+            return nil
+        case .keepBoth:
+            let uniqueURL = uniqueDestinationURL(in: parentDir, filename: desiredName)
+            try fm.moveItem(at: payloadURL, to: uniqueURL)
+            return uniqueURL
+        case .replace:
+            try fm.removeItem(at: desiredURL)
+            try fm.moveItem(at: payloadURL, to: desiredURL)
+            return desiredURL
         }
     }
 
     @discardableResult
-    static func extractNodeSmart(
+    public static func extractNodeSmart(
         archiveURL: URL,
         node: ArchiveNode,
         into parentDir: URL,
@@ -929,7 +1397,7 @@ enum ArchiveEngine {
         }
     }
 
-    static func extractAll(
+    public static func extractAll(
         archiveURL: URL,
         to destinationDir: URL,
         passphrase: String? = nil,
@@ -945,6 +1413,7 @@ enum ArchiveEngine {
 
         archive_read_support_filter_all(archive)
         archive_read_support_format_all(archive)
+        archive_read_support_format_raw(archive)
         if let passphrase, !passphrase.isEmpty {
             passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
         }
@@ -956,65 +1425,117 @@ enum ArchiveEngine {
 
         let fm = FileManager.default
         try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+        let canonicalRoot = resolveCanonicalPath(destinationDir.path)
 
+        var buffer = [UInt8](repeating: 0, count: ioBufferSize)
         var entryPtr: OpaquePointer?
+        var handledRawName = false
+        var deferredHardlinks: [(itemURL: URL, targetRelPath: String)] = []
+
         while true {
             let r = archive_read_next_header(archive, &entryPtr)
             if r == ARCHIVE_EOF { break }
+            if r == ARCHIVE_RETRY { continue }
             if r < ARCHIVE_WARN {
                 throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Archive read error", code: 3)
             }
             guard let entry = entryPtr, let rawPath = decodePathname(entry: entry) else {
-                archive_read_data_skip(archive)
+                _ = archive_read_data_skip(archive)
                 continue
             }
 
-            let normalized = normalizePath(rawPath)
-            if normalized.isEmpty || shouldIgnorePath(normalized) {
-                archive_read_data_skip(archive)
+            guard let cls = classifyRawPath(rawPath) else {
+                throw ArchiveError.unsafePath(rawPath)
+            }
+            if cls.isDotRoot {
+                _ = archive_read_data_skip(archive)
                 continue
             }
 
-            var safeComponents = normalized.split(separator: "/").filter { $0 != ".." && $0 != "." }
+            var normalized = cls.path
+            if archive_format(archive) == ARCHIVE_FORMAT_RAW && !handledRawName && (normalized == "data" || normalized.isEmpty) {
+                let derived = baseFolderName(for: archiveURL)
+                normalized = derived.isEmpty ? "data" : derived
+                handledRawName = true
+            }
+            if shouldIgnorePath(normalized) {
+                _ = archive_read_data_skip(archive)
+                continue
+            }
+
+            var safeComponents = normalized.split(separator: "/").map(String.init)
             if let stripPrefix = stripTopLevelComponent,
                let first = safeComponents.first,
-               String(first) == stripPrefix {
+               first == stripPrefix {
                 safeComponents.removeFirst()
             }
             guard !safeComponents.isEmpty else {
-                archive_read_data_skip(archive)
+                _ = archive_read_data_skip(archive)
                 continue
             }
 
-            var itemURL = destinationDir
-            for comp in safeComponents {
-                itemURL.appendPathComponent(String(comp))
-            }
-
+            let relPath = safeComponents.joined(separator: "/")
             let fileType = archive_entry_filetype(entry) & UInt32(AE_IFMT)
             let isSymlink = (fileType == UInt32(AE_IFLNK))
             let isDir = !isSymlink && ((fileType == UInt32(AE_IFDIR)) || rawPath.hasSuffix("/"))
+
+            let itemURL = try resolveSafeDestinationURL(
+                relativePath: relPath,
+                destinationRoot: destinationDir,
+                canonicalRoot: canonicalRoot,
+                isDirectory: isDir
+            )
             if isDir {
-                try fm.createDirectory(at: itemURL, withIntermediateDirectories: true)
-                archive_read_data_skip(archive)
+                try ensureSafeDirectoryChain(relativePath: relPath, destinationRoot: destinationDir, canonicalRoot: canonicalRoot)
+                _ = archive_read_data_skip(archive)
             } else {
-                try fm.createDirectory(at: itemURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let hardlinkStrip = stripTopLevelComponent.map { $0 + "/" }
+                try ensureSafeDirectoryChain(
+                    relativePath: (relPath as NSString).deletingLastPathComponent,
+                    destinationRoot: destinationDir,
+                    canonicalRoot: canonicalRoot
+                )
                 try extractEntry(
                     archive: archive,
                     entry: entry,
+                    normArchivePath: normalized,
                     to: itemURL,
+                    canonicalRoot: canonicalRoot,
                     isSymlink: isSymlink,
                     hardlinkRoot: destinationDir,
-                    stripPrefix: hardlinkStrip
+                    stripPrefix: stripTopLevelComponent.map { $0 + "/" },
+                    buffer: &buffer,
+                    onDeferredHardlink: { item, relTarget in
+                        deferredHardlinks.append((item, relTarget))
+                    }
                 )
+            }
+        }
+
+        for pending in deferredHardlinks {
+            let targetURL = try resolveSafeDestinationURL(
+                relativePath: pending.targetRelPath,
+                destinationRoot: destinationDir,
+                canonicalRoot: canonicalRoot,
+                isDirectory: false
+            )
+            var st = stat()
+            guard lstat(targetURL.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+                throw ArchiveError.unsafeLink("Hardlink target missing or not regular file: \(pending.targetRelPath)")
+            }
+            let targetCanonical = resolveCanonicalPath(targetURL.path)
+            guard isPathInsideRoot(targetCanonical, canonicalRoot: canonicalRoot) else {
+                throw ArchiveError.unsafeLink("Hardlink target escapes root: \(pending.targetRelPath)")
+            }
+            _ = unlink(pending.itemURL.path)
+            if link(targetCanonical, pending.itemURL.path) != 0 {
+                throw makeError("hardlink failed: \(String(cString: strerror(errno)))", code: 6)
             }
         }
     }
 
-    // MARK: - Create & Edit (Main App)
+    // MARK: - Create & Edit (In-Process libarchive + Safe bsdtar 7z)
 
-    static func createArchive(
+    public static func createArchive(
         from sourceURLs: [URL],
         to destinationURL: URL,
         format: ArchiveFormat,
@@ -1026,18 +1547,235 @@ enum ArchiveEngine {
             throw makeError("No files selected", code: 10)
         }
 
+        if format == .sevenZip {
+            try createSevenZipViaBsdtar(
+                from: sourceURLs,
+                to: destinationURL,
+                level: level,
+                excludeMacMetadata: excludeMacMetadata
+            )
+            return
+        }
+
+        let fm = FileManager.default
+        let parentDir = destinationURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        let tempURL = parentDir.appendingPathComponent(".NeoZip-create-\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: tempURL) }
+
+        let a = try openWritableArchive(
+            tempPath: tempURL.path,
+            format: format,
+            level: level,
+            password: password
+        )
+        var closed = false
+        defer {
+            if !closed { _ = archive_write_close(a) }
+            _ = archive_write_free(a)
+        }
+
+        var buffer = [UInt8](repeating: 0, count: ioBufferSize)
+        var usedRootNames = Set<String>()
+        for src in sourceURLs {
+            var rootName = src.lastPathComponent
+            if rootName.isEmpty { rootName = "item" }
+            if usedRootNames.contains(rootName) {
+                var idx = 2
+                while usedRootNames.contains("\(rootName) \(idx)") { idx += 1 }
+                rootName = "\(rootName) \(idx)"
+            }
+            usedRootNames.insert(rootName)
+
+            try writeFilesystemTree(
+                at: src,
+                archivePath: rootName,
+                to: a,
+                excludeMacMetadata: excludeMacMetadata,
+                excludedPaths: nil,
+                buffer: &buffer
+            )
+        }
+
+        if archive_write_close(a) != ARCHIVE_OK {
+            let msg = archive_error_string(a).map { String(cString: $0) } ?? "Failed closing archive"
+            throw makeError(msg, code: 12)
+        }
+        closed = true
+
+        if fm.fileExists(atPath: destinationURL.path) {
+            _ = try fm.replaceItemAt(destinationURL, withItemAt: tempURL)
+        } else {
+            try fm.moveItem(at: tempURL, to: destinationURL)
+        }
+    }
+
+    public static func applyZipChanges(
+        zipURL: URL,
+        additions: [(sourceURL: URL, targetParentPath: String)],
+        deletions: [(fullPath: String, isDirectory: Bool)],
+        passphrase: String? = nil
+    ) throws {
+        guard !additions.isEmpty || !deletions.isEmpty else { return }
+        let accessed = zipURL.startAccessingSecurityScopedResource()
+        defer { if accessed { zipURL.stopAccessingSecurityScopedResource() } }
+
+        let fm = FileManager.default
+        let originalCreationDate = (try? fm.attributesOfItem(atPath: zipURL.path))?[.creationDate] as? Date
+        let parentDir = zipURL.deletingLastPathComponent()
+        let tempZipURL = parentDir.appendingPathComponent(".NeoZip-edit-\(UUID().uuidString).zip")
+        defer { try? fm.removeItem(at: tempZipURL) }
+
+        let writer = try openWritableArchive(
+            tempPath: tempZipURL.path,
+            format: .zip,
+            level: .normal,
+            password: passphrase
+        )
+        var closed = false
+        defer {
+            if !closed { _ = archive_write_close(writer) }
+            _ = archive_write_free(writer)
+        }
+
+        var deletedExact = Set<String>()
+        var deletedPrefixes: [String] = []
+        for del in deletions {
+            if let cls = classifyRawPath(del.fullPath), !cls.isDotRoot {
+                deletedExact.insert(cls.path)
+                if del.isDirectory {
+                    deletedPrefixes.append(cls.path + "/")
+                }
+            }
+        }
+
+        var replacedExact = Set<String>()
+        var replacedPrefixes: [String] = []
+        for add in additions {
+            let parent = classifyRawPath(add.targetParentPath)?.path ?? ""
+            let base = add.sourceURL.lastPathComponent
+            let destPath = parent.isEmpty ? base : "\(parent)/\(base)"
+            replacedExact.insert(destPath)
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: add.sourceURL.path, isDirectory: &isDir), isDir.boolValue {
+                replacedPrefixes.append(destPath + "/")
+            }
+        }
+
+        let shouldDropExisting: (String) -> Bool = { path in
+            if deletedExact.contains(path) || replacedExact.contains(path) { return true }
+            if deletedPrefixes.contains(where: { path.hasPrefix($0) }) { return true }
+            if replacedPrefixes.contains(where: { path.hasPrefix($0) }) { return true }
+            return false
+        }
+
+        var buffer = [UInt8](repeating: 0, count: ioBufferSize)
+        _ = try copyEntries(
+            fromArchiveURL: zipURL,
+            toWriter: writer,
+            readPassphrase: passphrase,
+            buffer: &buffer,
+            shouldSkipPath: shouldDropExisting
+        )
+
+        for add in additions {
+            let parent = classifyRawPath(add.targetParentPath)?.path ?? ""
+            let base = add.sourceURL.lastPathComponent
+            let destPath = parent.isEmpty ? base : "\(parent)/\(base)"
+            if deletedExact.contains(destPath) || deletedPrefixes.contains(where: { destPath.hasPrefix($0) }) {
+                continue
+            }
+            try writeFilesystemTree(
+                at: add.sourceURL,
+                archivePath: destPath,
+                to: writer,
+                excludeMacMetadata: true,
+                excludedPaths: (exact: deletedExact, prefixes: deletedPrefixes),
+                buffer: &buffer
+            )
+        }
+
+        if archive_write_close(writer) != ARCHIVE_OK {
+            let msg = archive_error_string(writer).map { String(cString: $0) } ?? "Failed closing modified ZIP"
+            throw makeError(msg, code: 13)
+        }
+        closed = true
+
+        _ = try fm.replaceItemAt(zipURL, withItemAt: tempZipURL)
+        if let originalCreationDate {
+            try? fm.setAttributes([.creationDate: originalCreationDate], ofItemAtPath: zipURL.path)
+        }
+    }
+
+    public static func updateZipPassword(
+        zipURL: URL,
+        currentPassphrase: String?,
+        newPassphrase: String?
+    ) throws {
+        let accessed = zipURL.startAccessingSecurityScopedResource()
+        defer { if accessed { zipURL.stopAccessingSecurityScopedResource() } }
+
+        let fm = FileManager.default
+        let originalCreationDate = (try? fm.attributesOfItem(atPath: zipURL.path))?[.creationDate] as? Date
+        let parentDir = zipURL.deletingLastPathComponent()
+        let tempZipURL = parentDir.appendingPathComponent(".NeoZip-rekey-\(UUID().uuidString).zip")
+        defer { try? fm.removeItem(at: tempZipURL) }
+
+        let writer = try openWritableArchive(
+            tempPath: tempZipURL.path,
+            format: .zip,
+            level: .normal,
+            password: newPassphrase
+        )
+        var closed = false
+        defer {
+            if !closed { _ = archive_write_close(writer) }
+            _ = archive_write_free(writer)
+        }
+
+        var buffer = [UInt8](repeating: 0, count: ioBufferSize)
+        let copiedCount = try copyEntries(
+            fromArchiveURL: zipURL,
+            toWriter: writer,
+            readPassphrase: currentPassphrase,
+            buffer: &buffer,
+            shouldSkipPath: { _ in false }
+        )
+        guard copiedCount > 0 else {
+            throw makeError(
+                ArchiveLocalization.isChinese ? "压缩包为空，无法修改密码" : "Archive is empty",
+                code: 11
+            )
+        }
+
+        if archive_write_close(writer) != ARCHIVE_OK {
+            let msg = archive_error_string(writer).map { String(cString: $0) } ?? "Failed rekeying ZIP"
+            throw makeError(msg, code: 14)
+        }
+        closed = true
+
+        _ = try fm.replaceItemAt(zipURL, withItemAt: tempZipURL)
+        if let originalCreationDate {
+            try? fm.setAttributes([.creationDate: originalCreationDate], ofItemAtPath: zipURL.path)
+        }
+    }
+
+    private static func createSevenZipViaBsdtar(
+        from sourceURLs: [URL],
+        to destinationURL: URL,
+        level: CompressionLevel,
+        excludeMacMetadata: Bool
+    ) throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: destinationURL.path) {
             try fm.removeItem(at: destinationURL)
         }
-
         let commonParent = sourceURLs[0].deletingLastPathComponent()
         let allSameParent = sourceURLs.allSatisfy { $0.deletingLastPathComponent() == commonParent }
 
         var workDir = commonParent
         var tempStageDir: URL?
         let relativeNames: [String]
-
         if allSameParent {
             relativeNames = sourceURLs.map { $0.lastPathComponent }
         } else {
@@ -1054,177 +1792,327 @@ enum ArchiveEngine {
             relativeNames = names
         }
         defer {
-            if let stage = tempStageDir {
-                try? fm.removeItem(at: stage)
-            }
+            if let stage = tempStageDir { try? fm.removeItem(at: stage) }
         }
 
+        let opts: String = {
+            switch level {
+            case .fast: return "7zip:compression=deflate,7zip:compression-level=1"
+            case .normal: return "7zip:compression=lzma2,7zip:compression-level=5"
+            case .best: return "7zip:compression=lzma2,7zip:compression-level=9"
+            }
+        }()
+        var args = ["--format", "7zip", "--options", opts]
+        if !allSameParent { args.append("-L") }
+        if excludeMacMetadata {
+            args += ["--exclude", ".DS_Store", "--exclude", "__MACOSX", "--exclude", "._*"]
+        }
+        args += ["-cf", destinationURL.path, "--"]
+        args.append(contentsOf: relativeNames)
+        try runTool("/usr/bin/bsdtar", arguments: args, currentDirectory: workDir, env: ["COPYFILE_DISABLE": "1"])
+    }
+
+    private static func openWritableArchive(
+        tempPath: String,
+        format: ArchiveFormat,
+        level: CompressionLevel,
+        password: String?
+    ) throws -> OpaquePointer {
+        guard let a = archive_write_new() else {
+            throw makeError("archive_write_new failed", code: 15)
+        }
+        var fmtRC: Int32 = ARCHIVE_OK
         switch format {
         case .zip:
-            let levelFlag: String = {
-                switch level {
-                case .fast: return "-1"
-                case .normal: return "-6"
-                case .best: return "-9"
-                }
-            }()
-            var args = ["-r", "-q", levelFlag]
-            if allSameParent { args.append("-y") }
-            if let password, !password.isEmpty {
-                args += ["-P", password]
-            }
-            args.append(destinationURL.path)
-            args.append(contentsOf: relativeNames)
-            if excludeMacMetadata {
-                args += ["-x", "*.DS_Store", "*__MACOSX*", "*/._*"]
-            }
-            try runTool("/usr/bin/zip", arguments: args, currentDirectory: workDir)
-
+            fmtRC = archive_write_set_format_zip(a)
+        case .tarGz:
+            fmtRC = archive_write_set_format_pax_restricted(a)
+            if fmtRC == ARCHIVE_OK { fmtRC = archive_write_add_filter_gzip(a) }
+        case .tarBz2:
+            fmtRC = archive_write_set_format_pax_restricted(a)
+            if fmtRC == ARCHIVE_OK { fmtRC = archive_write_add_filter_bzip2(a) }
+        case .tarXz:
+            fmtRC = archive_write_set_format_pax_restricted(a)
+            if fmtRC == ARCHIVE_OK { fmtRC = archive_write_add_filter_xz(a) }
         case .sevenZip:
-            let opts: String = {
-                switch level {
-                case .fast: return "7zip:compression=deflate,7zip:compression-level=1"
-                case .normal: return "7zip:compression=lzma2,7zip:compression-level=5"
-                case .best: return "7zip:compression=lzma2,7zip:compression-level=9"
-                }
-            }()
-            var args = ["--format", "7zip", "--options", opts]
-            if !allSameParent { args.append("-L") }
-            if excludeMacMetadata {
-                args += ["--exclude", ".DS_Store", "--exclude", "__MACOSX", "--exclude", "._*"]
-            }
-            args += ["-cf", destinationURL.path]
-            args.append(contentsOf: relativeNames)
-            try runTool("/usr/bin/bsdtar", arguments: args, currentDirectory: workDir, env: ["COPYFILE_DISABLE": "1"])
-
-        case .tarGz, .tarXz, .tarBz2:
-            let flag: String
-            switch format {
-            case .tarGz: flag = "-czf"
-            case .tarXz: flag = "-cJf"
-            case .tarBz2: flag = "-cjf"
-            default: flag = "-czf"
-            }
-            var args: [String] = []
-            if !allSameParent { args.append("-L") }
-            if excludeMacMetadata {
-                args += ["--exclude", ".DS_Store", "--exclude", "__MACOSX", "--exclude", "._*"]
-            }
-            args += [flag, destinationURL.path]
-            args.append(contentsOf: relativeNames)
-            try runTool("/usr/bin/bsdtar", arguments: args, currentDirectory: workDir, env: ["COPYFILE_DISABLE": "1"])
+            archive_write_free(a)
+            throw makeError("7z handled by bsdtar", code: 16)
         }
+
+        if fmtRC != ARCHIVE_OK {
+            let msg = archive_error_string(a).map { String(cString: $0) } ?? "Format init failed"
+            archive_write_free(a)
+            throw makeError(msg, code: 17)
+        }
+
+        let numericLevel: Int = {
+            switch level {
+            case .fast: return 1
+            case .normal: return 6
+            case .best: return 9
+            }
+        }()
+
+        var options: [String] = []
+        if format == .zip {
+            options.append("zip:compression=deflate")
+            options.append("compression-level=\(numericLevel)")
+            if let pw = password, !pw.isEmpty {
+                options.append("zip:encryption=aes256")
+            }
+        } else {
+            options.append("compression-level=\(numericLevel)")
+        }
+
+        if archive_write_set_options(a, options.joined(separator: ",")) != ARCHIVE_OK {
+            let msg = archive_error_string(a).map { String(cString: $0) } ?? "Options failed"
+            archive_write_free(a)
+            throw makeError(msg, code: 18)
+        }
+
+        if format == .zip, let pw = password, !pw.isEmpty {
+            if archive_write_set_passphrase(a, pw) != ARCHIVE_OK {
+                let msg = archive_error_string(a).map { String(cString: $0) } ?? "Passphrase setup failed"
+                archive_write_free(a)
+                throw makeError(msg, code: 19)
+            }
+        }
+
+        if archive_write_open_filename(a, tempPath) != ARCHIVE_OK {
+            let msg = archive_error_string(a).map { String(cString: $0) } ?? "Failed opening output archive"
+            archive_write_free(a)
+            throw makeError(msg, code: 20)
+        }
+        return a
     }
 
-    static func applyZipChanges(
-        zipURL: URL,
-        additions: [(sourceURL: URL, targetParentPath: String)],
-        deletions: [(fullPath: String, isDirectory: Bool)],
-        passphrase: String? = nil
+    private static func writeFilesystemTree(
+        at sourceURL: URL,
+        archivePath: String,
+        to writer: OpaquePointer,
+        excludeMacMetadata: Bool,
+        excludedPaths: (exact: Set<String>, prefixes: [String])?,
+        buffer: inout [UInt8]
     ) throws {
-        let fm = FileManager.default
-        let originalCreationDate = (try? fm.attributesOfItem(atPath: zipURL.path))?[.creationDate] as? Date
-        defer {
-            if let originalCreationDate {
-                try? fm.setAttributes([.creationDate: originalCreationDate], ofItemAtPath: zipURL.path)
+        if excludeMacMetadata && shouldIgnorePath(archivePath) {
+            return
+        }
+        if let excl = excludedPaths {
+            if excl.exact.contains(archivePath) || excl.prefixes.contains(where: { archivePath.hasPrefix($0) }) {
+                return
             }
         }
 
-        // 1. Apply deletions first
-        if !deletions.isEmpty {
-            var targets: [String] = []
-            for item in deletions {
-                if item.isDirectory {
-                    targets.append("\(item.fullPath)/*")
-                    targets.append("\(item.fullPath)/")
-                } else {
-                    targets.append(item.fullPath)
+        var st = stat()
+        guard lstat(sourceURL.path, &st) == 0 else {
+            throw makeError("lstat failed for \(sourceURL.path): \(String(cString: strerror(errno)))", code: 21)
+        }
+
+        let fileType = st.st_mode & S_IFMT
+        let perm = mode_t(st.st_mode & 0o777)
+        let mtime = st.st_mtimespec
+
+        if fileType == S_IFLNK {
+            var linkBuf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+            let len = readlink(sourceURL.path, &linkBuf, linkBuf.count - 1)
+            guard len >= 0 else {
+                throw makeError("readlink failed for \(sourceURL.path)", code: 22)
+            }
+            linkBuf[len] = 0
+            let target = String(cString: linkBuf)
+            guard let entry = archive_entry_new() else { throw makeError("archive_entry_new failed", code: 23) }
+            defer { archive_entry_free(entry) }
+            archive_entry_set_pathname(entry, archivePath)
+            archive_entry_set_size(entry, 0)
+            archive_entry_set_filetype(entry, UInt32(AE_IFLNK))
+            archive_entry_set_perm(entry, perm)
+            archive_entry_set_mtime(entry, mtime.tv_sec, mtime.tv_nsec)
+            archive_entry_set_symlink(entry, target)
+            if archive_write_header(writer, entry) != ARCHIVE_OK {
+                throw makeError(archive_error_string(writer).map { String(cString: $0) } ?? "symlink header error", code: 24)
+            }
+            _ = archive_write_finish_entry(writer)
+            return
+        }
+
+        if fileType == S_IFDIR {
+            guard let entry = archive_entry_new() else { throw makeError("archive_entry_new failed", code: 23) }
+            archive_entry_set_pathname(entry, archivePath.hasSuffix("/") ? archivePath : archivePath + "/")
+            archive_entry_set_size(entry, 0)
+            archive_entry_set_filetype(entry, UInt32(AE_IFDIR))
+            archive_entry_set_perm(entry, perm)
+            archive_entry_set_mtime(entry, mtime.tv_sec, mtime.tv_nsec)
+            let hRC = archive_write_header(writer, entry)
+            _ = archive_write_finish_entry(writer)
+            archive_entry_free(entry)
+            if hRC != ARCHIVE_OK {
+                throw makeError(archive_error_string(writer).map { String(cString: $0) } ?? "dir header error", code: 24)
+            }
+
+            let children = try FileManager.default.contentsOfDirectory(at: sourceURL, includingPropertiesForKeys: nil, options: [])
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for child in children {
+                let name = child.lastPathComponent
+                try writeFilesystemTree(
+                    at: child,
+                    archivePath: "\(archivePath)/\(name)",
+                    to: writer,
+                    excludeMacMetadata: excludeMacMetadata,
+                    excludedPaths: excludedPaths,
+                    buffer: &buffer
+                )
+            }
+            return
+        }
+
+        guard fileType == S_IFREG else { return }
+
+        guard let entry = archive_entry_new() else { throw makeError("archive_entry_new failed", code: 23) }
+        defer { archive_entry_free(entry) }
+
+        archive_entry_set_pathname(entry, archivePath)
+        archive_entry_set_size(entry, Int64(st.st_size))
+        archive_entry_set_filetype(entry, UInt32(AE_IFREG))
+        archive_entry_set_perm(entry, perm)
+        archive_entry_set_mtime(entry, mtime.tv_sec, mtime.tv_nsec)
+
+        if archive_write_header(writer, entry) != ARCHIVE_OK {
+            throw makeError(archive_error_string(writer).map { String(cString: $0) } ?? "file header error", code: 24)
+        }
+
+        let fd = open(sourceURL.path, O_RDONLY)
+        guard fd >= 0 else {
+            throw makeError("Cannot open \(sourceURL.path): \(String(cString: strerror(errno)))", code: 25)
+        }
+        defer { close(fd) }
+
+        while true {
+            let n = buffer.withUnsafeMutableBytes { ptr in
+                Darwin.read(fd, ptr.baseAddress, ptr.count)
+            }
+            if n == 0 { break }
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw makeError("Read error on \(sourceURL.path): \(String(cString: strerror(errno)))", code: 26)
+            }
+            var offset = 0
+            while offset < n {
+                let written = buffer.withUnsafeBytes { rawPtr in
+                    archive_write_data(writer, rawPtr.baseAddress?.advanced(by: offset), n - offset)
                 }
-            }
-            var args = ["-d", "-q", zipURL.path]
-            args.append(contentsOf: targets)
-            // zip -d returns 12 if nothing matched (e.g. already deleted); tolerate 12
-            do {
-                try runTool("/usr/bin/zip", arguments: args, currentDirectory: zipURL.deletingLastPathComponent())
-            } catch let err as NSError where err.code == 12 {
-                // Ignore "nothing to do"
+                if written < 0 {
+                    throw makeError(archive_error_string(writer).map { String(cString: $0) } ?? "archive_write_data failed", code: 27)
+                }
+                if written == 0 { break }
+                offset += written
             }
         }
-
-        // 2. Apply additions preserving targetParentPath (root or subfolder)
-        if !additions.isEmpty {
-            let stageRoot = fm.temporaryDirectory.appendingPathComponent("NeoZip-Edit-\(UUID().uuidString)", isDirectory: true)
-            try fm.createDirectory(at: stageRoot, withIntermediateDirectories: true)
-            defer { try? fm.removeItem(at: stageRoot) }
-
-            var relativeTargets: [String] = []
-            for add in additions {
-                let parentSubdir = add.targetParentPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                let destDir = parentSubdir.isEmpty ? stageRoot : stageRoot.appendingPathComponent(parentSubdir, isDirectory: true)
-                try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
-                let linkURL = destDir.appendingPathComponent(add.sourceURL.lastPathComponent)
-                try? fm.removeItem(at: linkURL)
-                try fm.createSymbolicLink(at: linkURL, withDestinationURL: add.sourceURL)
-
-                let rel = parentSubdir.isEmpty
-                    ? add.sourceURL.lastPathComponent
-                    : "\(parentSubdir)/\(add.sourceURL.lastPathComponent)"
-                relativeTargets.append(rel)
-            }
-
-            var args = ["-r", "-q"]
-            if let passphrase, !passphrase.isEmpty {
-                args += ["-P", passphrase]
-            }
-            args.append(zipURL.path)
-            args.append(contentsOf: relativeTargets)
-            args += ["-x", "*.DS_Store", "*__MACOSX*", "*/._*"]
-            try runTool("/usr/bin/zip", arguments: args, currentDirectory: stageRoot)
-        }
+        _ = archive_write_finish_entry(writer)
     }
 
-    static func updateZipPassword(
-        zipURL: URL,
-        currentPassphrase: String?,
-        newPassphrase: String?
-    ) throws {
-        let accessed = zipURL.startAccessingSecurityScopedResource()
-        defer { if accessed { zipURL.stopAccessingSecurityScopedResource() } }
+    @discardableResult
+    private static func copyEntries(
+        fromArchiveURL sourceURL: URL,
+        toWriter writer: OpaquePointer,
+        readPassphrase: String?,
+        buffer: inout [UInt8],
+        shouldSkipPath: (String) -> Bool
+    ) throws -> Int {
+        guard let reader = archive_read_new() else {
+            throw makeError("archive_read_new failed", code: 1)
+        }
+        defer { archive_read_free(reader) }
 
-        let fm = FileManager.default
-        let originalCreationDate = (try? fm.attributesOfItem(atPath: zipURL.path))?[.creationDate] as? Date
-        let stageDir = fm.temporaryDirectory.appendingPathComponent("NeoZip-Rekey-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: stageDir) }
-
-        try extractAll(archiveURL: zipURL, to: stageDir, passphrase: currentPassphrase)
-
-        let topItems = try fm.contentsOfDirectory(atPath: stageDir.path)
-            .filter { $0 != ".DS_Store" && $0 != "__MACOSX" }
-        guard !topItems.isEmpty else {
-            throw makeError(
-                ArchiveLocalization.isChinese ? "压缩包为空，无法修改密码" : "Archive is empty",
-                code: 11
-            )
+        archive_read_support_filter_all(reader)
+        archive_read_support_format_all(reader)
+        if let pp = readPassphrase, !pp.isEmpty {
+            pp.withCString { _ = archive_read_add_passphrase(reader, $0) }
+        }
+        let openRC = sourceURL.path.withCString { archive_read_open_filename(reader, $0, 65_536) }
+        guard openRC == ARCHIVE_OK else {
+            throw makeError(archive_error_string(reader).map { String(cString: $0) } ?? "Unable to open archive", code: 2)
         }
 
-        let parentDir = zipURL.deletingLastPathComponent()
-        let tempZipURL = parentDir.appendingPathComponent(".NeoZip-rekey-\(UUID().uuidString).zip")
-        defer { try? fm.removeItem(at: tempZipURL) }
+        var copiedCount = 0
+        var entryPtr: OpaquePointer?
+        while true {
+            let rc = archive_read_next_header(reader, &entryPtr)
+            if rc == ARCHIVE_EOF { break }
+            if rc == ARCHIVE_RETRY { continue }
+            if rc < ARCHIVE_WARN {
+                throw makeError(archive_error_string(reader).map { String(cString: $0) } ?? "Archive read error", code: 3)
+            }
+            guard let ent = entryPtr, let rawPath = decodePathname(entry: ent) else {
+                _ = archive_read_data_skip(reader)
+                continue
+            }
+            guard let cls = classifyRawPath(rawPath) else {
+                throw ArchiveError.unsafePath(rawPath)
+            }
+            if cls.isDotRoot || shouldSkipPath(cls.path) {
+                _ = archive_read_data_skip(reader)
+                continue
+            }
 
-        var args = ["-r", "-q", "-y", "-6"]
-        if let newPassphrase, !newPassphrase.isEmpty {
-            args += ["-P", newPassphrase]
-        }
-        args.append(tempZipURL.path)
-        args.append(contentsOf: topItems)
-        args += ["-x", "*.DS_Store", "*__MACOSX*", "*/._*"]
+            copiedCount += 1
 
-        try runTool("/usr/bin/zip", arguments: args, currentDirectory: stageDir)
-        _ = try fm.replaceItemAt(zipURL, withItemAt: tempZipURL)
-        if let originalCreationDate {
-            try? fm.setAttributes([.creationDate: originalCreationDate], ofItemAtPath: zipURL.path)
+            let fileType = archive_entry_filetype(ent) & UInt32(AE_IFMT)
+            let isDir = (fileType == UInt32(AE_IFDIR)) || rawPath.hasSuffix("/")
+
+            guard let newEntry = archive_entry_new() else {
+                throw makeError("archive_entry_new failed", code: 23)
+            }
+            defer { archive_entry_free(newEntry) }
+
+            let outName = isDir ? "\(cls.path)/" : cls.path
+            archive_entry_set_pathname(newEntry, outName)
+            let size = archive_entry_size_is_set(ent) != 0 ? max(0, archive_entry_size(ent)) : 0
+            archive_entry_set_size(newEntry, isDir ? 0 : size)
+            archive_entry_set_filetype(newEntry, isDir ? UInt32(AE_IFDIR) : fileType)
+            archive_entry_set_perm(newEntry, archive_entry_perm(ent))
+            if archive_entry_mtime_is_set(ent) != 0 {
+                archive_entry_set_mtime(newEntry, archive_entry_mtime(ent), 0)
+            }
+            if fileType == UInt32(AE_IFLNK), let sym = decodeSymlink(entry: ent) {
+                archive_entry_set_symlink(newEntry, sym)
+            }
+            if let hard = decodeHardlink(entry: ent), !hard.isEmpty, let normHard = classifyRawPath(hard)?.path {
+                archive_entry_set_hardlink(newEntry, normHard)
+            }
+
+            if archive_write_header(writer, newEntry) != ARCHIVE_OK {
+                throw makeError(archive_error_string(writer).map { String(cString: $0) } ?? "copy header failed", code: 24)
+            }
+
+            if !isDir && fileType == UInt32(AE_IFREG) {
+                while true {
+                    let bytesRead = buffer.withUnsafeMutableBytes { ptr in
+                        archive_read_data(reader, ptr.baseAddress, ptr.count)
+                    }
+                    if bytesRead == 0 { break }
+                    if bytesRead < 0 {
+                        let msg = archive_error_string(reader).map { String(cString: $0) }
+                            ?? (ArchiveLocalization.isChinese ? "读取失败（密码可能错误）" : "Read failed (wrong passphrase?)")
+                        throw makeError(msg, code: 5)
+                    }
+                    var offset = 0
+                    while offset < bytesRead {
+                        let written = buffer.withUnsafeBytes { rawPtr in
+                            archive_write_data(writer, rawPtr.baseAddress?.advanced(by: offset), bytesRead - offset)
+                        }
+                        if written < 0 {
+                            throw makeError(archive_error_string(writer).map { String(cString: $0) } ?? "archive_write_data failed", code: 27)
+                        }
+                        if written == 0 { break }
+                        offset += written
+                    }
+                }
+            } else {
+                _ = archive_read_data_skip(reader)
+            }
+            _ = archive_write_finish_entry(writer)
         }
+        return copiedCount
     }
 
     private static func runTool(
@@ -1243,189 +2131,478 @@ enum ArchiveEngine {
             proc.environment = merged
         }
         let errPipe = Pipe()
+        let outPipe = Pipe()
         proc.standardError = errPipe
-        proc.standardOutput = Pipe()
+        proc.standardOutput = outPipe
         try proc.run()
+
+        // Drain stdout and stderr concurrently to prevent 64KB pipe deadlock.
+        let group = DispatchGroup()
+        var outData = Data()
+        var errData = Data()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
         proc.waitUntilExit()
+        group.wait()
+
         if proc.terminationStatus != 0 {
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw makeError(errText?.isEmpty == false ? errText! : "Command failed (\(proc.terminationStatus))", code: Int(proc.terminationStatus))
+            let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let outText = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let detail = !errText.isEmpty ? errText : (!outText.isEmpty ? outText : "Command failed (\(proc.terminationStatus))")
+            throw makeError(detail, code: Int(proc.terminationStatus))
         }
     }
 
-    // MARK: - Private Helpers
+    // MARK: - Private Security, POSIX I/O, Decoding & Tree Helpers
 
     private static func extractEntry(
         archive: OpaquePointer,
         entry: OpaquePointer,
+        normArchivePath: String,
         to itemURL: URL,
+        canonicalRoot: String,
         isSymlink: Bool,
         hardlinkRoot: URL?,
-        stripPrefix: String?
+        stripPrefix: String?,
+        buffer: inout [UInt8],
+        onDeferredHardlink: ((URL, String) -> Void)? = nil
     ) throws {
-        let fm = FileManager.default
-        if isSymlink, let target = decodeSymlink(entry: entry), !target.isEmpty {
+        if isSymlink, let rawTarget = decodeSymlink(entry: entry), !rawTarget.isEmpty {
+            guard let safeTarget = validateRelativeSymlinkTarget(entryArchivePath: normArchivePath, rawTarget: rawTarget) else {
+                _ = archive_read_data_skip(archive)
+                throw ArchiveError.unsafeLink("\(normArchivePath) -> \(rawTarget)")
+            }
             _ = unlink(itemURL.path)
-            try fm.createSymbolicLink(atPath: itemURL.path, withDestinationPath: target)
-            archive_read_data_skip(archive)
+            if symlink(safeTarget, itemURL.path) != 0 {
+                throw makeError("symlink failed: \(String(cString: strerror(errno)))", code: 6)
+            }
+            _ = archive_read_data_skip(archive)
             return
         }
 
         if let root = hardlinkRoot, let rawHardlink = decodeHardlink(entry: entry), !rawHardlink.isEmpty {
-            var normLink = normalizePath(rawHardlink)
+            guard let linkCls = classifyRawPath(rawHardlink), !linkCls.isDotRoot else {
+                _ = archive_read_data_skip(archive)
+                throw ArchiveError.unsafeLink("\(normArchivePath) -> \(rawHardlink)")
+            }
+            var normLink = linkCls.path
             if let prefix = stripPrefix, normLink.hasPrefix(prefix) {
                 normLink = String(normLink.dropFirst(prefix.count))
             }
-            let comps = normLink.split(separator: "/").filter { $0 != ".." && $0 != "." }
-            if !comps.isEmpty {
-                var targetURL = root
-                for c in comps { targetURL.appendPathComponent(String(c)) }
-                if fm.fileExists(atPath: targetURL.path) {
+            if !normLink.isEmpty {
+                let targetURL = try resolveSafeDestinationURL(
+                    relativePath: normLink,
+                    destinationRoot: root,
+                    canonicalRoot: canonicalRoot,
+                    isDirectory: false
+                )
+                var st = stat()
+                if lstat(targetURL.path, &st) == 0 {
+                    guard (st.st_mode & S_IFMT) == S_IFREG else {
+                        _ = archive_read_data_skip(archive)
+                        throw ArchiveError.unsafeLink("Hardlink target is not regular file: \(normLink)")
+                    }
+                    let targetCanonical = resolveCanonicalPath(targetURL.path)
+                    guard isPathInsideRoot(targetCanonical, canonicalRoot: canonicalRoot) else {
+                        _ = archive_read_data_skip(archive)
+                        throw ArchiveError.unsafeLink("Hardlink target escapes root: \(normLink)")
+                    }
                     _ = unlink(itemURL.path)
-                    try fm.linkItem(at: targetURL, to: itemURL)
-                    archive_read_data_skip(archive)
+                    if link(targetCanonical, itemURL.path) != 0 {
+                        throw makeError("hardlink failed: \(String(cString: strerror(errno)))", code: 6)
+                    }
+                    _ = archive_read_data_skip(archive)
+                    return
+                } else if let deferHandler = onDeferredHardlink {
+                    _ = archive_read_data_skip(archive)
+                    deferHandler(itemURL, normLink)
                     return
                 }
             }
         }
 
         _ = unlink(itemURL.path)
-        try writeEntryData(archive: archive, to: itemURL)
-
-        let perm: mode_t = archive_entry_perm(entry) & 0o777
-        if perm != 0 {
-            _ = chmod(itemURL.path, perm | 0o200)
-        }
-        if archive_entry_mtime_is_set(entry) != 0 {
-            let mtime = Date(timeIntervalSince1970: TimeInterval(archive_entry_mtime(entry)))
-            try? fm.setAttributes([.modificationDate: mtime], ofItemAtPath: itemURL.path)
-        }
+        let rawPerm: mode_t = archive_entry_perm(entry) & 0o777
+        let createPerm: mode_t = rawPerm == 0 ? 0o644 : (rawPerm | 0o600)
+        try writeEntryDataPOSIX(archive: archive, to: itemURL, createPerm: createPerm, finalPerm: rawPerm, entry: entry, buffer: &buffer)
     }
 
-    private static func decodeSymlink(entry: OpaquePointer) -> String? {
-        if let utf8Ptr = archive_entry_symlink_utf8(entry) {
-            return String(cString: utf8Ptr)
+    private static func writeEntryDataPOSIX(
+        archive: OpaquePointer,
+        to fileURL: URL,
+        createPerm: mode_t,
+        finalPerm: mode_t,
+        entry: OpaquePointer,
+        buffer: inout [UInt8]
+    ) throws {
+        let fd = open(fileURL.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, createPerm)
+        guard fd >= 0 else {
+            throw makeError("Cannot open output file \(fileURL.lastPathComponent): \(String(cString: strerror(errno)))", code: 5)
         }
-        guard let rawPtr = archive_entry_symlink(entry) else { return nil }
-        return decodeRawCString(rawPtr)
-    }
+        defer { close(fd) }
 
-    private static func decodeHardlink(entry: OpaquePointer) -> String? {
-        if let utf8Ptr = archive_entry_hardlink_utf8(entry) {
-            return String(cString: utf8Ptr)
-        }
-        guard let rawPtr = archive_entry_hardlink(entry) else { return nil }
-        return decodeRawCString(rawPtr)
-    }
-
-    private static func decodeRawCString(_ rawPtr: UnsafePointer<CChar>) -> String? {
-        let rawData = Data(bytes: rawPtr, count: strlen(rawPtr))
-        if let utf8 = String(data: rawData, encoding: .utf8) { return utf8 }
-        let gb18030 = String.Encoding(
-            rawValue: CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
-            )
-        )
-        if let gbk = String(data: rawData, encoding: gb18030) { return gbk }
-        if let sjis = String(data: rawData, encoding: .shiftJIS) { return sjis }
-        return String(data: rawData, encoding: .isoLatin1)
-    }
-
-    private static func writeEntryData(archive: OpaquePointer, to fileURL: URL) throws {
-        FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: fileURL)
-        defer { try? handle.close() }
-
-        var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
             let bytesRead = buffer.withUnsafeMutableBytes { rawBuf in
                 archive_read_data(archive, rawBuf.baseAddress, rawBuf.count)
             }
             if bytesRead == 0 { break }
             if bytesRead < 0 {
+                unlink(fileURL.path)
                 let msg = archive_error_string(archive).map { String(cString: $0) }
                     ?? (ArchiveLocalization.isChinese ? "解压失败（可能需要密码或密码错误）" : "Extraction failed (archive may be encrypted)")
                 throw makeError(msg, code: 5)
             }
-            handle.write(Data(bytes: buffer, count: Int(bytesRead)))
+            var writtenTotal = 0
+            while writtenTotal < bytesRead {
+                let w = buffer.withUnsafeBytes { rawBuf -> Int in
+                    guard let base = rawBuf.baseAddress else { return -1 }
+                    return Darwin.write(fd, base.advanced(by: writtenTotal), bytesRead - writtenTotal)
+                }
+                if w < 0 {
+                    if errno == EINTR { continue }
+                    unlink(fileURL.path)
+                    throw makeError("write failed: \(String(cString: strerror(errno)))", code: 5)
+                }
+                writtenTotal += w
+            }
         }
+
+        if finalPerm != 0 {
+            _ = fchmod(fd, finalPerm)
+        }
+        if archive_entry_mtime_is_set(entry) != 0 {
+            let sec = archive_entry_mtime(entry)
+            var ts = [timespec(tv_sec: sec, tv_nsec: 0), timespec(tv_sec: sec, tv_nsec: 0)]
+            _ = futimens(fd, &ts)
+        }
+    }
+
+    private struct ClassifiedPath {
+        let path: String
+        let isDotRoot: Bool
+    }
+
+    private static func classifyRawPath(_ raw: String) -> ClassifiedPath? {
+        if raw.utf8.contains(0) {
+            return nil
+        }
+        let unified = raw.replacingOccurrences(of: "\\", with: "/")
+        let trimmed = unified.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.isEmpty || trimmed == "." {
+            return ClassifiedPath(path: "", isDotRoot: true)
+        }
+
+        let comps = unified.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        var cleaned: [String] = []
+        for comp in comps {
+            if comp.isEmpty || comp == "." { continue }
+            if comp == ".." {
+                return nil
+            }
+            if cleaned.isEmpty && comp.count >= 2 {
+                let chars = Array(comp)
+                if chars[1] == ":" && chars[0].isASCII && chars[0].isLetter {
+                    return nil
+                }
+            }
+            cleaned.append(comp)
+        }
+        if cleaned.isEmpty {
+            return ClassifiedPath(path: "", isDotRoot: true)
+        }
+        return ClassifiedPath(path: cleaned.joined(separator: "/"), isDotRoot: false)
+    }
+
+    public static func normalizePath(_ path: String) -> String? {
+        guard let cls = classifyRawPath(path), !cls.isDotRoot else { return nil }
+        return cls.path
+    }
+
+    private static func resolveCanonicalPath(_ path: String) -> String {
+        if let real = realpath(path, nil) {
+            defer { free(real) }
+            return String(cString: real)
+        }
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private static func isPathInsideRoot(_ candidateCanonical: String, canonicalRoot: String) -> Bool {
+        if candidateCanonical == canonicalRoot { return true }
+        let prefix = canonicalRoot == "/" ? "/" : canonicalRoot + "/"
+        return candidateCanonical.hasPrefix(prefix)
+    }
+
+    private static func ensureSafeDirectoryChain(relativePath: String, destinationRoot: URL, canonicalRoot: String) throws {
+        guard !relativePath.isEmpty && relativePath != "." else { return }
+        let parts = relativePath.split(separator: "/").map(String.init)
+        var current = destinationRoot
+        let fm = FileManager.default
+        for part in parts {
+            current = current.appendingPathComponent(part)
+            var st = stat()
+            if lstat(current.path, &st) == 0 {
+                let ft = st.st_mode & S_IFMT
+                if ft == S_IFLNK {
+                    throw ArchiveError.unsafePath("Symlink component blocked: \(current.path)")
+                }
+                if ft != S_IFDIR {
+                    throw ArchiveError.unsafePath("Non-directory parent blocked: \(current.path)")
+                }
+            } else {
+                try fm.createDirectory(at: current, withIntermediateDirectories: false)
+            }
+        }
+        let resolved = resolveCanonicalPath(current.path)
+        guard isPathInsideRoot(resolved, canonicalRoot: canonicalRoot) else {
+            throw ArchiveError.unsafePath("Directory escaped root: \(relativePath)")
+        }
+    }
+
+    private static func resolveSafeDestinationURL(
+        relativePath: String,
+        destinationRoot: URL,
+        canonicalRoot: String,
+        isDirectory: Bool
+    ) throws -> URL {
+        let components = relativePath.split(separator: "/").map(String.init)
+        guard !components.isEmpty else { throw ArchiveError.unsafePath(relativePath) }
+
+        var current = destinationRoot
+        let checkLimit = isDirectory ? components.count : max(0, components.count - 1)
+        for i in 0..<checkLimit {
+            current = current.appendingPathComponent(components[i])
+            var st = stat()
+            if lstat(current.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK {
+                throw ArchiveError.unsafePath("Pre-existing symlink blocked: \(relativePath)")
+            }
+        }
+
+        let targetURL = destinationRoot.appendingPathComponent(relativePath)
+        var probe = targetURL.deletingLastPathComponent()
+        var st = stat()
+        while lstat(probe.path, &st) != 0 && probe.path != "/" && probe.path != destinationRoot.path {
+            probe = probe.deletingLastPathComponent()
+        }
+        let probeCanonical = resolveCanonicalPath(probe.path)
+        guard isPathInsideRoot(probeCanonical, canonicalRoot: canonicalRoot) else {
+            throw ArchiveError.unsafePath("Path escaped destination directory: \(relativePath)")
+        }
+        return targetURL
+    }
+
+    private static func validateRelativeSymlinkTarget(entryArchivePath: String, rawTarget: String) -> String? {
+        if rawTarget.isEmpty || rawTarget.utf8.contains(0) { return nil }
+        let unified = rawTarget.replacingOccurrences(of: "\\", with: "/")
+        if unified.hasPrefix("/") { return nil }
+        let chars = Array(unified)
+        if chars.count >= 2 && chars[1] == ":" && chars[0].isASCII && chars[0].isLetter { return nil }
+
+        var stack = entryArchivePath.split(separator: "/").map(String.init)
+        if !stack.isEmpty { stack.removeLast() }
+
+        for comp in unified.split(separator: "/", omittingEmptySubsequences: false) {
+            if comp.isEmpty || comp == "." { continue }
+            if comp == ".." {
+                if stack.isEmpty { return nil }
+                stack.removeLast()
+            } else {
+                stack.append(String(comp))
+            }
+        }
+        return unified
+    }
+
+    private static func isPassphraseErrorMessage(_ errStr: String) -> Bool {
+        let lower = errStr.lowercased()
+        return lower.contains("passphrase") || lower.contains("password") ||
+               lower.contains("encrypt") || lower.contains("wrong key") ||
+               lower.contains("mac failed") || lower.contains("incorrect")
+    }
+
+    private static func decodeSymlink(entry: OpaquePointer) -> String? {
+        if let rawPtr = archive_entry_symlink(entry), let decoded = decodeRawCString(rawPtr), !decoded.isEmpty {
+            return decoded
+        }
+        if let utf8Ptr = archive_entry_symlink_utf8(entry) {
+            return String(cString: utf8Ptr)
+        }
+        return nil
+    }
+
+    private static func decodeHardlink(entry: OpaquePointer) -> String? {
+        if let rawPtr = archive_entry_hardlink(entry), let decoded = decodeRawCString(rawPtr), !decoded.isEmpty {
+            return decoded
+        }
+        if let utf8Ptr = archive_entry_hardlink_utf8(entry) {
+            return String(cString: utf8Ptr)
+        }
+        return nil
+    }
+
+    private static func decodePathname(entry: OpaquePointer) -> String? {
+        if let rawPtr = archive_entry_pathname(entry), let decoded = decodeRawCString(rawPtr), !decoded.isEmpty {
+            return decoded
+        }
+        if let utf8Ptr = archive_entry_pathname_utf8(entry) {
+            return String(cString: utf8Ptr)
+        }
+        return nil
+    }
+
+    private static let candidateEncodings: [String.Encoding] = [
+        String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))),
+        String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.big5.rawValue))),
+        String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.shiftJIS.rawValue))),
+        String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.EUC_KR.rawValue))),
+        .windowsCP1252,
+        .isoLatin1
+    ]
+
+    public static func decodeRawCString(_ rawPtr: UnsafePointer<CChar>) -> String? {
+        let len = strlen(rawPtr)
+        if len == 0 { return "" }
+        var isASCII = true
+        for i in 0..<len {
+            if UInt8(bitPattern: rawPtr[i]) >= 0x80 {
+                isASCII = false
+                break
+            }
+        }
+        if isASCII {
+            return String(cString: rawPtr)
+        }
+
+        let rawData = Data(bytes: rawPtr, count: len)
+        if let utf8 = String(data: rawData, encoding: .utf8), !utf8.contains("\u{FFFD}") {
+            return utf8
+        }
+
+        var best: String?
+        var bestScore = Int.min
+        for (idx, enc) in candidateEncodings.enumerated() {
+            guard let decoded = String(data: rawData, encoding: enc), !decoded.contains("\u{FFFD}") else {
+                continue
+            }
+            var score = (idx == 0 ? 1 : 0)
+            var cjkCount = 0
+            var hangulCount = 0
+            for scalar in decoded.unicodeScalars {
+                let v = scalar.value
+                if v < 0x20 || (v >= 0x7F && v <= 0x9F) {
+                    score -= 20
+                } else if (0x3040...0x30FF).contains(v) {
+                    score += 10
+                } else if (0xAC00...0xD7AF).contains(v) {
+                    score += 6
+                    hangulCount += 1
+                } else if (0x4E00...0x9FFF).contains(v) {
+                    score += 6
+                    cjkCount += 1
+                } else if (0x3400...0x4DBF).contains(v) || (0xE000...0xF8FF).contains(v) {
+                    score -= 10
+                } else if (0x20...0x7E).contains(v) {
+                    score += 1
+                } else if (0x00A0...0x00FF).contains(v) {
+                    score -= 1
+                }
+            }
+            if hangulCount > 0 && cjkCount > hangulCount {
+                score -= 6
+            }
+            if score > bestScore {
+                bestScore = score
+                best = decoded
+            }
+        }
+        return best ?? String(decoding: rawData, as: UTF8.self)
     }
 
     private static func makeError(_ message: String, code: Int) -> NSError {
         NSError(domain: "com.local.NeoZip", code: code, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    private static func decodePathname(entry: OpaquePointer) -> String? {
-        if let utf8Ptr = archive_entry_pathname_utf8(entry) {
-            return String(cString: utf8Ptr)
+    public static func shouldIgnorePath(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        for part in parts {
+            if part == "__MACOSX" { return true }
+            if part.hasPrefix("._") || part == ".DS_Store" { return true }
         }
-        guard let rawPtr = archive_entry_pathname(entry) else { return nil }
-        let rawData = Data(bytes: rawPtr, count: strlen(rawPtr))
-        if let utf8 = String(data: rawData, encoding: .utf8) { return utf8 }
-        let gb18030 = String.Encoding(
-            rawValue: CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
-            )
-        )
-        if let gbk = String(data: rawData, encoding: gb18030) { return gbk }
-        if let sjis = String(data: rawData, encoding: .shiftJIS) { return sjis }
-        return String(data: rawData, encoding: .isoLatin1)
-    }
-
-    private static func normalizePath(_ raw: String) -> String {
-        var path = raw.replacingOccurrences(of: "\\", with: "/")
-        while path.hasPrefix("./") { path.removeFirst(2) }
-        while path.hasPrefix("/") { path.removeFirst() }
-        while path.hasSuffix("/") { path.removeLast() }
-        return path
-    }
-
-    private static func shouldIgnorePath(_ path: String) -> Bool {
-        let components = path.split(separator: "/")
-        guard let first = components.first else { return true }
-        if first == "__MACOSX" { return true }
-        if let last = components.last, last == ".DS_Store" || last.hasPrefix("._") { return true }
         return false
     }
 
     private static func insertPath(
-        _ path: String,
+        _ fullPath: String,
         isDirectory: Bool,
         size: Int64,
         modifiedDate: Date?,
         isEncrypted: Bool,
-        into nodeMap: inout [String: ArchiveNode]
+        isSymlink: Bool,
+        isHardlink: Bool,
+        symlinkTarget: String?,
+        hardlinkTarget: String?,
+        posixPermissions: mode_t,
+        into nodeMap: inout [String: ArchiveNode],
+        fileKeys: inout Set<String>
     ) {
-        let components = path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { return }
+        let parts = fullPath.split(separator: "/").map(String.init)
+        guard !parts.isEmpty else { return }
 
-        var parentPath = ""
-        for index in 0..<components.count {
-            let component = components[index]
-            let isLast = (index == components.count - 1)
-            let currentPath = parentPath.isEmpty ? component : "\(parentPath)/\(component)"
+        var currentPath = ""
+        for (idx, part) in parts.enumerated() {
+            let isLast = (idx == parts.count - 1)
+            let parentPath = currentPath
+            currentPath = currentPath.isEmpty ? part : "\(currentPath)/\(part)"
             let nodeIsDir = isLast ? isDirectory : true
 
-            if let existing = nodeMap[currentPath] {
-                if isLast {
-                    if !isDirectory { existing.size = size }
-                    if let modifiedDate { existing.modifiedDate = modifiedDate }
-                    if isEncrypted { existing.isEncrypted = true }
+            if nodeIsDir {
+                if let existing = nodeMap[currentPath] {
+                    if isLast {
+                        if modifiedDate != nil && existing.modifiedDate == nil {
+                            existing.modifiedDate = modifiedDate
+                        }
+                        if isEncrypted { existing.isEncrypted = true }
+                        if existing.posixPermissions == 0 { existing.posixPermissions = posixPermissions }
+                    }
+                    continue
                 }
-            } else {
                 let node = ArchiveNode(
-                    name: component,
+                    name: part,
                     fullPath: currentPath,
-                    isDirectory: nodeIsDir,
-                    size: (isLast && !nodeIsDir) ? size : 0,
+                    isDirectory: true,
+                    size: 0,
                     modifiedDate: isLast ? modifiedDate : nil,
-                    isEncrypted: isLast ? isEncrypted : false
+                    isEncrypted: isLast ? isEncrypted : false,
+                    posixPermissions: isLast ? posixPermissions : 0
                 )
                 nodeMap[currentPath] = node
                 nodeMap[parentPath]?.children.append(node)
+            } else {
+                guard !fileKeys.contains(currentPath) else { continue }
+                fileKeys.insert(currentPath)
+                let node = ArchiveNode(
+                    name: part,
+                    fullPath: currentPath,
+                    isDirectory: false,
+                    size: size,
+                    modifiedDate: modifiedDate,
+                    isEncrypted: isEncrypted,
+                    isSymlink: isSymlink,
+                    isHardlink: isHardlink,
+                    symlinkTarget: symlinkTarget,
+                    hardlinkTarget: hardlinkTarget,
+                    posixPermissions: posixPermissions
+                )
+                nodeMap[parentPath]?.children.append(node)
             }
-            parentPath = currentPath
         }
     }
 
@@ -1436,20 +2613,37 @@ enum ArchiveEngine {
         folderCount: inout Int
     ) -> Int64 {
         var totalSize: Int64 = 0
+        var subFiles = 0
+        var subFolders = 0
+        var subCompressed = 0
         for child in node.children {
             if child.isDirectory {
                 folderCount += 1
+                subFolders += 1
                 let dirSize = computeStatsAndSort(node: child, fileCount: &fileCount, folderCount: &folderCount)
                 child.size = dirSize
                 totalSize += dirSize
+                subFiles += child.fileCount
+                subFolders += child.folderCount
+                subCompressed += child.compressedFileCount
             } else {
                 fileCount += 1
+                subFiles += 1
                 totalSize += child.size
+                let ext = (child.name as NSString).pathExtension.lowercased()
+                let isComp = ArchiveFormats.supportedExtensions.contains(ext) ? 1 : 0
+                child.compressedFileCount = isComp
+                subCompressed += isComp
             }
         }
+        node.fileCount = subFiles
+        node.folderCount = subFolders
+        node.compressedFileCount = subCompressed
         node.children.sort { lhs, rhs in
             if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            let cmp = lhs.name.localizedStandardCompare(rhs.name)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.fullPath < rhs.fullPath
         }
         return totalSize
     }
@@ -1457,7 +2651,7 @@ enum ArchiveEngine {
 
 // MARK: - Bottom Toast Presenter
 
-final class NeoToastPresenter {
+public final class NeoToastPresenter {
     private final class ToastPillView: NSView {
         let effectView = NSVisualEffectView()
         let iconView = NSImageView()
@@ -1549,7 +2743,9 @@ final class NeoToastPresenter {
     private var bottomConstraint: NSLayoutConstraint?
     private var hideWorkItem: DispatchWorkItem?
 
-    func show(
+    public init() {}
+
+    public func show(
         message: String,
         in container: NSView,
         bottomOffset: CGFloat = 62,

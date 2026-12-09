@@ -2,7 +2,7 @@
 
 English | [中文](README_ZH.md)
 
-**NeoZip** is a lightweight, native archive browser and manager built for modern macOS (macOS 13+). With zero third-party dependencies, it is built with **Swift + AppKit + QuickLookUI + FinderSync** on top of system `libarchive`, `/usr/bin/zip`, and `/usr/bin/bsdtar`, with native **Quick Look** and **Finder context menu** extensions.
+**NeoZip** is a lightweight, native archive browser and manager built for modern macOS (macOS 13+). With zero third-party dependencies, it is built with **Swift + AppKit + QuickLookUI + FinderSync** on top of system `libarchive` (in-process extraction, ZIP AES-256 encryption/editing, and TAR creation) and `/usr/bin/bsdtar` (7Z creation), with native **Quick Look** and **Finder context menu** extensions.
 
 ## Features
 
@@ -40,10 +40,10 @@ This project is licensed under the [GNU General Public License v3.0](LICENSE).
 
 ## Supported Formats
 
-- **Browse & Extract**: `ZIP`, `RAR` (including RAR5), `7Z`, `TAR`, `TAR.GZ / TGZ`, `TAR.BZ2 / TBZ2`, `TAR.XZ / TXZ`, `GZ`, `BZ2`, `XZ`, `LZMA`, `ZST`, `ISO`, `CAB`, `LHA`, `CPIO`, `XAR`, plus common ZIP-based containers (`JAR`, `APK`, `IPA`, `EPUB`, `DOCX`, `XLSX`, `PPTX`, `WHL`, `VSIX`, etc., registered as Alternate handlers so they never hijack existing defaults).
-- **Create**: `ZIP` (with optional password), `7Z` (LZMA2), `TAR.GZ`, `TAR.XZ`, `TAR.BZ2`.
-- **Edit**: `ZIP` (staged add, subdirectory drop, delete, undo/redo, and save).
-- **Filename encodings**: Automatically handles UTF-8, GB18030 (Chinese Windows archives), and Shift-JIS, while filtering out `__MACOSX` and `.DS_Store`.
+- **Browse & Extract**: `ZIP`, `RAR` (including RAR5), `7Z`, `TAR`, `TAR.GZ / TGZ`, `TAR.BZ2 / TBZ2`, `TAR.XZ / TXZ`, `GZ`, `BZ2`, `XZ`, `LZMA`, `ZST` (including single-stream raw compressed files), `ISO`, `CAB`, `LHA`, `CPIO`, `XAR`, plus common ZIP-based containers (`JAR`, `APK`, `IPA`, `EPUB`, `DOCX`, `XLSX`, `PPTX`, `WHL`, `VSIX`, etc., registered as Alternate handlers so they never hijack existing defaults).
+- **Create**: `ZIP` (with optional AES-256 encryption via `libarchive`), `7Z` (LZMA2), `TAR.GZ`, `TAR.XZ`, `TAR.BZ2`.
+- **Edit**: `ZIP` (staged add, subdirectory drop, delete, undo/redo, AES-256 password update, and atomic save via `libarchive`).
+- **Filename encodings**: Automatically scores UTF-8, GB18030, Big5, Shift-JIS, and EUC-KR filenames, filters `__MACOSX` and `.DS_Store`, and enforces canonical path traversal & symlink/hardlink containment checks on extraction.
 
 ## Keyboard Shortcuts
 
@@ -51,7 +51,7 @@ This project is licensed under the [GNU General Public License v3.0](LICENSE).
 | :--- | :--- |
 | `Space` | Quick Look selected item |
 | `⌘C` | Copy selected item(s) to paste in Finder (`⌘V`) |
-| `⌘E` | Extract selected item(s) to archive's directory |
+| `⌘E` | Extract all items to archive's directory |
 | `⇧⌘E` | Extract selected item(s) to chosen folder… |
 | `⌫` | Delete selected item(s) (staged ZIP edit) |
 | `⌘Z` / `⇧⌘Z` | Undo / Redo staged edit |
@@ -100,8 +100,10 @@ qlmanage -r
 NeoZip/
 ├── build.sh                                  # Builds icon, main app & both extensions with deep codesign
 ├── Shared/
-│   ├── archive_bridge.h                      # System libarchive C bridging header
-│   └── ArchiveEngine.swift                   # Core archive engine, tree builder & staged ZIP editor
+│   ├── archive_bridge.h                      # System libarchive read/write C bridging header
+│   ├── ArchiveFormats.swift                  # Unified extension, container & localization registry
+│   ├── ArchiveBrowserUI.swift                # Shared outline view, cells, formatters & icon cache
+│   └── ArchiveEngine.swift                   # Core archive engine, security checks & ZIP editor
 ├── App/
 │   ├── main.swift                            # App entry point, menus, URL scheme & macOS Services
 │   ├── ArchiveWindowController.swift         # Main archive browser & editor window

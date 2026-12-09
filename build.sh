@@ -30,19 +30,25 @@ mkdir -p "$FS_APPEX/Contents/MacOS"
 echo "==> Generating AppIcon.icns..."
 swift "$ROOT_DIR/Resources/make_icon.swift" "$STAGE_APP/Contents/Resources"
 
+TARGET_TRIPLE="$(uname -m)-apple-macos13.0"
+
 echo "==> Building NeoZipQuickLook.appex..."
 swiftc \
   -O \
+  -target "$TARGET_TRIPLE" \
   -parse-as-library \
   -application-extension \
   -module-name NeoZipQuickLook \
   -import-objc-header "$ROOT_DIR/Shared/archive_bridge.h" \
+  "$ROOT_DIR/Shared/ArchiveFormats.swift" \
+  "$ROOT_DIR/Shared/ArchiveBrowserUI.swift" \
   "$ROOT_DIR/Shared/ArchiveEngine.swift" \
   "$ROOT_DIR/QuickLookExtension/PreviewViewController.swift" \
   -o "$QL_APPEX/Contents/MacOS/NeoZipQuickLook" \
   -Xlinker -e -Xlinker _NSExtensionMain \
   -larchive \
   -framework AppKit \
+  -framework ImageIO \
   -framework PDFKit \
   -framework QuickLookUI \
   -framework UniformTypeIdentifiers \
@@ -53,9 +59,11 @@ cp "$ROOT_DIR/QuickLookExtension/Info.plist" "$QL_APPEX/Contents/Info.plist"
 echo "==> Building NeoZipFinderSync.appex..."
 swiftc \
   -O \
+  -target "$TARGET_TRIPLE" \
   -parse-as-library \
   -application-extension \
   -module-name NeoZipFinderSync \
+  "$ROOT_DIR/Shared/ArchiveFormats.swift" \
   "$ROOT_DIR/FinderExtension/FinderSync.swift" \
   -o "$FS_APPEX/Contents/MacOS/NeoZipFinderSync" \
   -Xlinker -e -Xlinker _NSExtensionMain \
@@ -68,8 +76,11 @@ cp "$ROOT_DIR/FinderExtension/Info.plist" "$FS_APPEX/Contents/Info.plist"
 echo "==> Building NeoZip.app..."
 swiftc \
   -O \
+  -target "$TARGET_TRIPLE" \
   -module-name NeoZip \
   -import-objc-header "$ROOT_DIR/Shared/archive_bridge.h" \
+  "$ROOT_DIR/Shared/ArchiveFormats.swift" \
+  "$ROOT_DIR/Shared/ArchiveBrowserUI.swift" \
   "$ROOT_DIR/Shared/ArchiveEngine.swift" \
   "$ROOT_DIR/App/PreferencesWindowController.swift" \
   "$ROOT_DIR/App/CreateArchiveSheet.swift" \
@@ -79,7 +90,7 @@ swiftc \
   -o "$STAGE_APP/Contents/MacOS/NeoZip" \
   -larchive \
   -framework AppKit \
-  -framework PDFKit \
+  -framework ImageIO \
   -framework QuickLookUI \
   -framework UniformTypeIdentifiers \
   -framework Foundation
