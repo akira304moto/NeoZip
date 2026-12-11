@@ -4,11 +4,6 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
-	<key>CFBundleLocalizations</key>
-	<array>
-		<string>en</string>
-		<string>zh-Hans</string>
-	</array>
 	<key>CFBundleDisplayName</key>
 	<string>NeoZip</string>
 	<key>CFBundleDocumentTypes</key>
@@ -118,6 +113,27 @@
 			</array>
 		</dict>
 		<dict>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>jar</string>
+				<string>war</string>
+				<string>ear</string>
+				<string>apk</string>
+				<string>ipa</string>
+				<string>xpi</string>
+				<string>crx</string>
+				<string>epub</string>
+				<string>cbz</string>
+				<string>docx</string>
+				<string>xlsx</string>
+				<string>pptx</string>
+				<string>odt</string>
+				<string>ods</string>
+				<string>odp</string>
+				<string>nupkg</string>
+				<string>whl</string>
+				<string>vsix</string>
+			</array>
 			<key>CFBundleTypeName</key>
 			<string>ZIP-Based Container</string>
 			<key>CFBundleTypeRole</key>
@@ -141,27 +157,6 @@
 				<string>com.apple.xar-archive</string>
 				<string>public.cpio-archive</string>
 			</array>
-			<key>CFBundleTypeExtensions</key>
-			<array>
-				<string>jar</string>
-				<string>war</string>
-				<string>ear</string>
-				<string>apk</string>
-				<string>ipa</string>
-				<string>xpi</string>
-				<string>crx</string>
-				<string>epub</string>
-				<string>cbz</string>
-				<string>docx</string>
-				<string>xlsx</string>
-				<string>pptx</string>
-				<string>odt</string>
-				<string>ods</string>
-				<string>odp</string>
-				<string>nupkg</string>
-				<string>whl</string>
-				<string>vsix</string>
-			</array>
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
@@ -172,12 +167,17 @@
 	<string>com.local.NeoZip</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>NeoZip</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.3</string>
+	<string>1.0.4</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -190,7 +190,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>4</string>
+	<string>5</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>

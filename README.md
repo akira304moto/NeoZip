@@ -30,9 +30,9 @@ English | [中文](README_ZH.md)
   - **Small**: 7Z (LZMA2) for high compression ratio
   - **Custom**: Choose format (ZIP / 7Z / TAR.GZ / TAR.XZ / TAR.BZ2), compression level, and optional ZIP password
 
-### 4. Preferences & Unified Document Icons
+### 4. Preferences & Native System Integration
 - Built-in Preferences window (`⌘,`) to set NeoZip as the default handler per format or all at once, with a direct shortcut to System Extension Settings.
-- Unified archive document icon bound across all supported archive formats.
+- Uses native macOS system archive document icons, atomic overwrite staging (safe on iCloud Drive), and automatic retention for archives opened from temporary folders.
 
 ## License
 
@@ -110,7 +110,7 @@ NeoZip/
 │   ├── WelcomeWindowController.swift         # Drag-and-drop welcome window
 │   ├── CreateArchiveSheet.swift              # New archive creation sheet
 │   ├── PreferencesWindowController.swift     # Default associations & extension settings window
-│   └── Info.plist                            # Document types, icon bindings & neozip:// URL scheme
+│   └── Info.plist                            # Document types & neozip:// URL scheme
 ├── QuickLookExtension/
 │   ├── PreviewViewController.swift           # Quick Look preview extension (QLPreviewingController)
 │   ├── Info.plist

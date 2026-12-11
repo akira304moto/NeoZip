@@ -30,9 +30,9 @@
   - **体积小**：7Z (LZMA2) 高压缩率
   - **自定义**：自选格式（ZIP / 7Z / TAR.GZ / TAR.XZ / TAR.BZ2）、压缩级别与可选 ZIP 密码
 
-### 4. 偏好设置与统一文档图标
+### 4. 偏好设置与系统原生集成
 - 内置偏好设置窗口（`⌘,`），可逐项或一键将常见压缩包格式设为默认使用 NeoZip 打开，并直达系统扩展设置。
-- 统一的压缩包文档图标，绑定至所有支持的压缩包格式。
+- 遵循 macOS 原生系统文档图标，支持基于系统暂存目录的原子覆盖替换（兼容 iCloud Drive）以及临时目录压缩包自动保活。
 
 ## 支持格式
 
@@ -106,7 +106,7 @@ NeoZip/
 │   ├── WelcomeWindowController.swift         # 拖放欢迎窗口
 │   ├── CreateArchiveSheet.swift              # 新建压缩包窗口
 │   ├── PreferencesWindowController.swift     # 默认关联与扩展偏好设置窗口
-│   └── Info.plist                            # 文档类型、图标绑定与 neozip:// 协议声明
+│   └── Info.plist                            # 文档类型与 neozip:// 协议声明
 ├── QuickLookExtension/
 │   ├── PreviewViewController.swift           # Quick Look 预览扩展 (QLPreviewingController)
 │   ├── Info.plist
