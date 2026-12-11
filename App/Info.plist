@@ -14,8 +14,6 @@
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
-			<key>CFBundleTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>CFBundleTypeName</key>
 			<string>ZIP Archive</string>
 			<key>CFBundleTypeRole</key>
@@ -28,8 +26,6 @@
 			</array>
 		</dict>
 		<dict>
-			<key>CFBundleTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>CFBundleTypeName</key>
 			<string>RAR Archive</string>
 			<key>CFBundleTypeRole</key>
@@ -42,8 +38,6 @@
 			</array>
 		</dict>
 		<dict>
-			<key>CFBundleTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>CFBundleTypeName</key>
 			<string>7-Zip Archive</string>
 			<key>CFBundleTypeRole</key>
@@ -56,8 +50,6 @@
 			</array>
 		</dict>
 		<dict>
-			<key>CFBundleTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>CFBundleTypeName</key>
 			<string>TAR Archive</string>
 			<key>CFBundleTypeRole</key>
@@ -74,8 +66,6 @@
 			</array>
 		</dict>
 		<dict>
-			<key>CFBundleTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>CFBundleTypeName</key>
 			<string>GZIP Archive</string>
 			<key>CFBundleTypeRole</key>
@@ -88,8 +78,6 @@
 			</array>
 		</dict>
 		<dict>
-			<key>CFBundleTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>CFBundleTypeName</key>
 			<string>XZ / LZMA Archive</string>
 			<key>CFBundleTypeRole</key>
@@ -103,8 +91,6 @@
 			</array>
 		</dict>
 		<dict>
-			<key>CFBundleTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>CFBundleTypeName</key>
 			<string>BZIP2 Archive</string>
 			<key>CFBundleTypeRole</key>
@@ -117,8 +103,6 @@
 			</array>
 		</dict>
 		<dict>
-			<key>CFBundleTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>CFBundleTypeName</key>
 			<string>Archive</string>
 			<key>CFBundleTypeRole</key>
@@ -134,8 +118,6 @@
 			</array>
 		</dict>
 		<dict>
-			<key>CFBundleTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>CFBundleTypeName</key>
 			<string>ZIP-Based Container</string>
 			<key>CFBundleTypeRole</key>
@@ -267,8 +249,6 @@
 			</array>
 			<key>UTTypeDescription</key>
 			<string>RAR Archive</string>
-			<key>UTTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>UTTypeIdentifier</key>
 			<string>com.rarlab.rar-archive</string>
 			<key>UTTypeTagSpecification</key>
@@ -287,8 +267,6 @@
 			</array>
 			<key>UTTypeDescription</key>
 			<string>7-Zip Archive</string>
-			<key>UTTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>UTTypeIdentifier</key>
 			<string>org.7-zip.7-zip-archive</string>
 			<key>UTTypeTagSpecification</key>
@@ -307,8 +285,6 @@
 			</array>
 			<key>UTTypeDescription</key>
 			<string>Zstandard Archive</string>
-			<key>UTTypeIconFile</key>
-			<string>AppIcon</string>
 			<key>UTTypeIdentifier</key>
 			<string>public.zstd-archive</string>
 			<key>UTTypeTagSpecification</key>

@@ -7,6 +7,11 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     let archiveURL: URL
     var onClose: ((ArchiveWindowController) -> Void)?
 
+    private let isEphemeralArchive: Bool
+    private var retainedArchiveDir: URL?
+    private var retainedArchiveURL: URL?
+    private var archiveBookmarkData: Data?
+
     private let tempLock = NSLock()
     private var quickLookItems: [URL] = []
     private var quickLookCache: [String: URL] = [:]
@@ -78,6 +83,23 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     init(archiveURL: URL) {
         self.archiveURL = archiveURL
+        let parentDir = archiveURL.deletingLastPathComponent()
+        self.isEphemeralArchive = Self.isEphemeralDirectory(parentDir)
+        self.archiveBookmarkData = try? archiveURL.bookmarkData(
+            options: [],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        if self.isEphemeralArchive {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("NeoZip-Retained-\(UUID().uuidString)", isDirectory: true)
+            let copyURL = dir.appendingPathComponent(archiveURL.lastPathComponent)
+            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+               (try? FileManager.default.copyItem(at: archiveURL, to: copyURL)) != nil {
+                self.retainedArchiveDir = dir
+                self.retainedArchiveURL = copyURL
+            }
+        }
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -96,6 +118,67 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
         setupUI(in: win.contentView!)
         reloadArchive()
+    }
+
+    private static func isEphemeralDirectory(_ dir: URL) -> Bool {
+        let path = dir.standardizedFileURL.path
+        let resolved = dir.resolvingSymlinksInPath().standardizedFileURL.path
+        let tempPrefixes = ["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"]
+        for p in [path, resolved] {
+            if tempPrefixes.contains(where: { p.hasPrefix($0) }) ||
+               p == "/tmp" || p == "/private/tmp" ||
+               p.contains("/Library/Caches/") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func readableArchiveURL() -> URL {
+        tempLock.lock()
+        let retained = retainedArchiveURL
+        tempLock.unlock()
+        if let retained, FileManager.default.fileExists(atPath: retained.path) {
+            return retained
+        }
+        if FileManager.default.fileExists(atPath: archiveURL.path) {
+            return archiveURL
+        }
+        if let data = archiveBookmarkData {
+            var isStale = false
+            if let resolved = try? URL(
+                resolvingBookmarkData: data,
+                options: [.withoutUI, .withoutMounting],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ), FileManager.default.fileExists(atPath: resolved.path) {
+                return resolved
+            }
+        }
+        return archiveURL
+    }
+
+    private func refreshRetainedArchiveIfNeeded() {
+        tempLock.lock()
+        let retained = retainedArchiveURL
+        tempLock.unlock()
+        guard let retained, FileManager.default.fileExists(atPath: archiveURL.path) else { return }
+        try? FileManager.default.removeItem(at: retained)
+        try? FileManager.default.copyItem(at: archiveURL, to: retained)
+    }
+
+    private func shouldPromptForDestinationDirectory() -> Bool {
+        if isEphemeralArchive { return true }
+        let parentDir = archiveURL.deletingLastPathComponent()
+        return !FileManager.default.fileExists(atPath: parentDir.path)
+    }
+
+    private func defaultPanelDirectory() -> URL {
+        if shouldPromptForDestinationDirectory() {
+            return FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser
+        }
+        return archiveURL.deletingLastPathComponent()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -146,10 +229,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         tempLock.lock()
         let dir = tempExtractionDir
         tempExtractionDir = nil
+        let retainedDir = retainedArchiveDir
+        retainedArchiveDir = nil
+        retainedArchiveURL = nil
         quickLookCache.removeAll()
         tempLock.unlock()
         if let dir {
             try? FileManager.default.removeItem(at: dir)
+        }
+        if let retainedDir {
+            try? FileManager.default.removeItem(at: retainedDir)
         }
     }
 
@@ -211,7 +300,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         saveButton.controlSize = .large
         saveButton.font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
         saveButton.bezelColor = .controlAccentColor
-        applyTopBarIcon(saveButton, symbolName: "square.and.arrow.down")
+        applyTopBarIcon(saveButton, symbolName: "checkmark")
         saveButton.isHidden = true
         saveButton.target = self
         saveButton.action = #selector(saveChangesAction)
@@ -518,7 +607,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     // MARK: - Loading
 
     func reloadArchive() {
-        let url = archiveURL
+        let url = readableArchiveURL()
         let pwd = passphrase
         DispatchQueue.global(qos: .userInitiated).async {
             let result = ArchiveEngine.read(url: url, passphrase: pwd)
@@ -710,7 +799,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     private func promptAndStorePassphrase(reason: String? = nil) -> String? {
         guard let verified = ArchivePasswordPrompter.promptAndVerify(
-            archiveURL: archiveURL,
+            archiveURL: readableArchiveURL(),
             window: window,
             customReason: reason,
             initialValue: nil
@@ -741,7 +830,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     private func promptPasswordForMetadataUnlock() {
-        let url = archiveURL
+        let url = readableArchiveURL()
         let win = window
         DispatchQueue.global(qos: .userInitiated).async {
             guard let verified = ArchivePasswordPrompter.promptAndVerify(archiveURL: url, window: win) else { return }
@@ -906,6 +995,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     currentPassphrase: currentPwd,
                     newPassphrase: newPwd
                 )
+                self.refreshRetainedArchiveIfNeeded()
                 DispatchQueue.main.async {
                     self.passphrase = newPwd
                     self.tempLock.lock()
@@ -996,6 +1086,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     currentPassphrase: currentPassphrase,
                     newPassphrase: nil
                 )
+                self.refreshRetainedArchiveIfNeeded()
                 DispatchQueue.main.async {
                     self.passphrase = nil
                     self.quickLookCache.removeAll()
@@ -1138,6 +1229,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     deletions: deletions,
                     passphrase: needsEncryptionPassword ? effectivePassphrase : nil
                 )
+                self.refreshRetainedArchiveIfNeeded()
                 DispatchQueue.main.async {
                     self.isSaving = false
                     self.pendingAdditions.removeAll()
@@ -1346,9 +1438,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         let itemDir = baseDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
         let dest = itemDir.appendingPathComponent(node.name)
+        let sourceURL = readableArchiveURL()
         do {
             try runWithPassphraseRetry { pwd in
-                try ArchiveEngine.extract(archiveURL: self.archiveURL, node: node, to: dest, passphrase: pwd)
+                try ArchiveEngine.extract(archiveURL: sourceURL, node: node, to: dest, passphrase: pwd)
             }
             return dest
         } catch {
@@ -1404,9 +1497,10 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         DispatchQueue.global(qos: .userInitiated).async {
             let batchDir = self.currentTempExtractionDir().appendingPathComponent(UUID().uuidString, isDirectory: true)
             let urls: [URL]
+            let sourceURL = self.readableArchiveURL()
             do {
                 urls = try self.runWithPassphraseRetry { pwd in
-                    try ArchiveEngine.extractNodes(archiveURL: self.archiveURL, nodes: nodes, destinationDir: batchDir, passphrase: pwd)
+                    try ArchiveEngine.extractNodes(archiveURL: sourceURL, nodes: nodes, destinationDir: batchDir, passphrase: pwd)
                 }
             } catch is ExtractionCancelledError {
                 try? FileManager.default.removeItem(at: batchDir)
@@ -1441,14 +1535,24 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     @objc private func extractSelectedDirectly(_ sender: Any?) {
         let selected = targetNodesForAction()
         guard !selected.isEmpty else { return }
+        if shouldPromptForDestinationDirectory() {
+            extractNodesWithPanel(selected, feedbackButton: extractSelectedButton, originalTitle: ArchiveLocalization.isChinese ? "提取选中" : "Extract Selected")
+            return
+        }
         let sameDir = archiveURL.deletingLastPathComponent()
-        let originalTitle = ArchiveLocalization.isChinese ? "提取选中" : "Extract Selected"
+        extractNodes(selected, into: sameDir, feedbackButton: extractSelectedButton, originalTitle: ArchiveLocalization.isChinese ? "提取选中" : "Extract Selected")
+    }
 
-        cancelButtonReset(for: extractSelectedButton)
-        extractSelectedButton.attributedTitle = NSAttributedString(string: "")
-        extractSelectedButton.isEnabled = false
-        extractSelectedButton.title = ArchiveLocalization.isChinese ? "提取中…" : "…"
+    private func extractNodes(_ selected: [ArchiveNode], into destinationDir: URL, feedbackButton: NSButton?, nodePath: String? = nil, originalTitle: String) {
+        if let btn = feedbackButton {
+            cancelButtonReset(for: btn, nodePath: nodePath)
+            if nodePath != nil { btn.bezelColor = nil }
+            btn.attributedTitle = NSAttributedString(string: "")
+            btn.isEnabled = false
+            btn.title = ArchiveLocalization.isChinese ? "提取中…" : "…"
+        }
 
+        let sourceURL = readableArchiveURL()
         let prompter = ExtractionConflictPrompter(window: self.window, allowMultiple: selected.count > 1)
         DispatchQueue.global(qos: .userInitiated).async {
             var extractedAny = false
@@ -1456,9 +1560,9 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 for node in selected {
                     let extracted = try self.runWithPassphraseRetry { pwd in
                         try ArchiveEngine.extractNodeSmart(
-                            archiveURL: self.archiveURL,
+                            archiveURL: sourceURL,
                             node: node,
-                            into: sameDir,
+                            into: destinationDir,
                             passphrase: pwd,
                             onConflict: prompter.resolveConflict
                         )
@@ -1468,45 +1572,103 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     }
                 }
                 DispatchQueue.main.async {
+                    guard let btn = feedbackButton else { return }
                     if extractedAny {
-                        self.showExtractedSuccess(on: self.extractSelectedButton, originalTitle: originalTitle) {
-                            self.updateExtractButtonsForSelection()
-                            return !self.outlineView.selectedRowIndexes.isEmpty
+                        self.showExtractedSuccess(on: btn, nodePath: nodePath, originalTitle: originalTitle) {
+                            if nodePath == nil {
+                                self.updateExtractButtonsForSelection()
+                                return !self.outlineView.selectedRowIndexes.isEmpty
+                            }
+                            return true
                         }
-                    } else {
+                    } else if nodePath == nil {
                         self.updateExtractButtonsForSelection()
+                    } else {
+                        btn.title = originalTitle
+                        btn.isEnabled = true
                     }
                 }
             } catch is ExtractionCancelledError {
                 DispatchQueue.main.async {
-                    self.updateExtractButtonsForSelection()
+                    if nodePath == nil {
+                        self.updateExtractButtonsForSelection()
+                    } else if let btn = feedbackButton {
+                        btn.title = originalTitle
+                        btn.isEnabled = true
+                    }
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self.updateExtractButtonsForSelection()
+                    if nodePath == nil {
+                        self.updateExtractButtonsForSelection()
+                    } else if let btn = feedbackButton {
+                        btn.title = originalTitle
+                        btn.isEnabled = true
+                    }
                     self.showErrorAlert(error)
                 }
             }
         }
     }
 
+    private func extractNodesWithPanel(_ nodes: [ArchiveNode], feedbackButton: NSButton? = nil, nodePath: String? = nil, originalTitle: String = "") {
+        guard !nodes.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = defaultPanelDirectory()
+        panel.prompt = ArchiveLocalization.isChinese ? "提取到此处" : "Extract Here"
+
+        let handler: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let destDir = panel.url else { return }
+            self.extractNodes(nodes, into: destDir, feedbackButton: feedbackButton, nodePath: nodePath, originalTitle: originalTitle)
+        }
+        if let win = window {
+            panel.beginSheetModal(for: win, completionHandler: handler)
+        } else {
+            panel.begin(completionHandler: handler)
+        }
+    }
+
     @objc private func extractAllDirectly(_ sender: Any?) {
         guard !allRootNodes.isEmpty else { return }
-        let sameDir = archiveURL.deletingLastPathComponent()
-        let originalTitle = ArchiveLocalization.isChinese ? "全部提取" : "Extract All"
+        if shouldPromptForDestinationDirectory() {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.directoryURL = defaultPanelDirectory()
+            panel.prompt = ArchiveLocalization.isChinese ? "提取到此处" : "Extract Here"
+            let handler: (NSApplication.ModalResponse) -> Void = { response in
+                guard response == .OK, let destDir = panel.url else { return }
+                self.extractAll(into: destDir)
+            }
+            if let win = window {
+                panel.beginSheetModal(for: win, completionHandler: handler)
+            } else {
+                panel.begin(completionHandler: handler)
+            }
+            return
+        }
+        extractAll(into: archiveURL.deletingLastPathComponent())
+    }
 
+    private func extractAll(into destinationDir: URL) {
+        let originalTitle = ArchiveLocalization.isChinese ? "全部提取" : "Extract All"
         cancelButtonReset(for: extractAllButton)
         extractAllButton.attributedTitle = NSAttributedString(string: "")
         extractAllButton.isEnabled = false
         extractAllButton.title = ArchiveLocalization.isChinese ? "提取中…" : "…"
 
+        let sourceURL = readableArchiveURL()
         let prompter = ExtractionConflictPrompter(window: self.window, allowMultiple: false)
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let extracted = try self.runWithPassphraseRetry { pwd in
                     try ArchiveEngine.extractAllSmart(
-                        archiveURL: self.archiveURL,
-                        into: sameDir,
+                        archiveURL: sourceURL,
+                        into: destinationDir,
                         passphrase: pwd,
                         onConflict: prompter.resolveConflict
                     )
@@ -1536,87 +1698,16 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
 
     @objc private func extractSelectedWithPanel(_ sender: Any?) {
         let nodes = targetNodesForAction()
-        guard !nodes.isEmpty else { return }
-
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.directoryURL = archiveURL.deletingLastPathComponent()
-        panel.prompt = ArchiveLocalization.isChinese ? "提取到此处" : "Extract Here"
-
-        let handler: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let destDir = panel.url else { return }
-            let prompter = ExtractionConflictPrompter(window: self.window, allowMultiple: nodes.count > 1)
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    for node in nodes {
-                        _ = try self.runWithPassphraseRetry { pwd in
-                            try ArchiveEngine.extractNodeSmart(
-                                archiveURL: self.archiveURL,
-                                node: node,
-                                into: destDir,
-                                passphrase: pwd,
-                                onConflict: prompter.resolveConflict
-                            )
-                        }
-                    }
-                } catch is ExtractionCancelledError {
-                    // User cancelled
-                } catch {
-                    DispatchQueue.main.async { self.showErrorAlert(error) }
-                }
-            }
-        }
-        if let win = window {
-            panel.beginSheetModal(for: win, completionHandler: handler)
-        } else {
-            panel.begin(completionHandler: handler)
-        }
+        extractNodesWithPanel(nodes)
     }
 
     private func quickExtractNode(_ node: ArchiveNode, button: NSButton) {
-        let sameDir = archiveURL.deletingLastPathComponent()
         let originalTitle = ArchiveLocalization.isChinese ? "提取" : "Extract"
-        cancelButtonReset(for: button, nodePath: node.fullPath)
-        button.bezelColor = nil
-        button.attributedTitle = NSAttributedString(string: "")
-        button.isEnabled = false
-        button.title = ArchiveLocalization.isChinese ? "提取中…" : "…"
-
-        let prompter = ExtractionConflictPrompter(window: self.window, allowMultiple: false)
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let extracted = try self.runWithPassphraseRetry { pwd in
-                    try ArchiveEngine.extractNodeSmart(
-                        archiveURL: self.archiveURL,
-                        node: node,
-                        into: sameDir,
-                        passphrase: pwd,
-                        onConflict: prompter.resolveConflict
-                    )
-                }
-                DispatchQueue.main.async {
-                    if extracted != nil {
-                        self.showExtractedSuccess(on: button, nodePath: node.fullPath, originalTitle: originalTitle) { true }
-                    } else {
-                        button.title = originalTitle
-                        button.isEnabled = true
-                    }
-                }
-            } catch is ExtractionCancelledError {
-                DispatchQueue.main.async {
-                    button.title = originalTitle
-                    button.isEnabled = true
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    button.title = originalTitle
-                    button.isEnabled = true
-                    self.showErrorAlert(error)
-                }
-            }
+        if shouldPromptForDestinationDirectory() {
+            extractNodesWithPanel([node], feedbackButton: button, nodePath: node.fullPath, originalTitle: originalTitle)
+            return
         }
+        extractNodes([node], into: archiveURL.deletingLastPathComponent(), feedbackButton: button, nodePath: node.fullPath, originalTitle: originalTitle)
     }
 
     // MARK: - Open & Inline Preview
@@ -1751,10 +1842,18 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     private func showErrorAlert(_ error: Error) {
+        let isCN = ArchiveLocalization.isChinese
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = ArchiveLocalization.isChinese ? "操作失败" : "Operation Failed"
-        alert.informativeText = error.localizedDescription
+        alert.messageText = isCN ? "操作失败" : "Operation Failed"
+        let rawMsg = error.localizedDescription
+        if rawMsg.hasPrefix("Failed to open") && !FileManager.default.fileExists(atPath: readableArchiveURL().path) {
+            alert.informativeText = isCN
+                ? "无法读取原压缩包「\(archiveURL.lastPathComponent)」，该文件可能已被移动、删除，或所在临时目录已被清理。"
+                : "Unable to open \"\(archiveURL.lastPathComponent)\". The archive may have been moved, deleted, or its temporary folder was cleaned up."
+        } else {
+            alert.informativeText = rawMsg
+        }
         if let win = window {
             alert.beginSheetModal(for: win)
         } else {
@@ -1787,17 +1886,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
     }
 
     private func isTemporaryDropDirectory(_ dir: URL) -> Bool {
-        let path = dir.standardizedFileURL.path
-        let resolved = dir.resolvingSymlinksInPath().standardizedFileURL.path
-        let tempPrefixes = ["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"]
-        for p in [path, resolved] {
-            if tempPrefixes.contains(where: { p.hasPrefix($0) }) ||
-               p == "/tmp" || p == "/private/tmp" ||
-               p.contains("/Library/Caches/") {
-                return true
-            }
-        }
-        return false
+        Self.isEphemeralDirectory(dir)
     }
 
     func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {
@@ -1805,6 +1894,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             completionHandler(NSError(domain: "NeoZip", code: 1))
             return
         }
+        let sourceURL = readableArchiveURL()
         let dropDir = url.deletingLastPathComponent()
         let desiredURL = dropDir.appendingPathComponent(node.name)
         let fm = FileManager.default
@@ -1827,7 +1917,7 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                     : ArchiveEngine.uniqueDestinationURL(in: dropDir, filename: node.name)
                 do {
                     try runWithPassphraseRetry { pwd in
-                        try ArchiveEngine.extract(archiveURL: self.archiveURL, node: node, to: targetURL, passphrase: pwd)
+                        try ArchiveEngine.extract(archiveURL: sourceURL, node: node, to: targetURL, passphrase: pwd)
                     }
                     completionHandler(nil)
                 } catch is ExtractionCancelledError {
@@ -1839,15 +1929,14 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                 }
                 return
             case .replace:
-                let tempURL = dropDir.appendingPathComponent(".NeoZip-tmp-\(UUID().uuidString)")
                 do {
+                    let stageRoot = try ArchiveEngine.makeStagingDirectory(appropriateFor: desiredURL)
+                    defer { try? fm.removeItem(at: stageRoot) }
+                    let tempURL = stageRoot.appendingPathComponent(node.name)
                     try runWithPassphraseRetry { pwd in
-                        try ArchiveEngine.extract(archiveURL: self.archiveURL, node: node, to: tempURL, passphrase: pwd)
+                        try ArchiveEngine.extract(archiveURL: sourceURL, node: node, to: tempURL, passphrase: pwd)
                     }
-                    if fm.fileExists(atPath: desiredURL.path) {
-                        try fm.removeItem(at: desiredURL)
-                    }
-                    try fm.moveItem(at: tempURL, to: desiredURL)
+                    try ArchiveEngine.replaceItemSafely(at: desiredURL, with: tempURL)
                     // If Finder asked for a renamed URL (e.g. "foo 2.html"), report userCancelled so Finder
                     // does not look for the non-existent renamed file and pop up "找不到该文件".
                     if url.standardizedFileURL != desiredURL.standardizedFileURL {
@@ -1856,26 +1945,25 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
                         completionHandler(nil)
                     }
                 } catch is ExtractionCancelledError {
-                    try? fm.removeItem(at: tempURL)
                     completionHandler(CocoaError(.userCancelled))
                 } catch {
-                    try? fm.removeItem(at: tempURL)
                     completionHandler(error)
                 }
                 return
             }
         }
 
+        let existedBefore = fm.fileExists(atPath: url.path)
         do {
             try runWithPassphraseRetry { pwd in
-                try ArchiveEngine.extract(archiveURL: self.archiveURL, node: node, to: url, passphrase: pwd)
+                try ArchiveEngine.extract(archiveURL: sourceURL, node: node, to: url, passphrase: pwd)
             }
             completionHandler(nil)
         } catch is ExtractionCancelledError {
-            try? fm.removeItem(at: url)
+            if !existedBefore { try? fm.removeItem(at: url) }
             completionHandler(CocoaError(.userCancelled))
         } catch {
-            try? fm.removeItem(at: url)
+            if !existedBefore { try? fm.removeItem(at: url) }
             completionHandler(error)
         }
     }

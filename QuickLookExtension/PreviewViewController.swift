@@ -741,8 +741,20 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
                 } catch is ExtractionCancelledError {
                     // Cancelled
                 } catch {
-                    if ArchiveEngine.isPasswordError(error) {
-                        DispatchQueue.main.async { self.showEncryptedToast() }
+                    DispatchQueue.main.async {
+                        if ArchiveEngine.isPasswordError(error) {
+                            self.showEncryptedToast()
+                        } else {
+                            let offset: CGFloat = self.statusBar.isHidden ? 24 : 62
+                            self.toastPresenter.show(
+                                message: error.localizedDescription,
+                                in: self.view,
+                                bottomOffset: offset,
+                                duration: 3.0,
+                                symbolName: "exclamationmark.triangle.fill",
+                                tintColor: .systemOrange
+                            )
+                        }
                     }
                 }
             }

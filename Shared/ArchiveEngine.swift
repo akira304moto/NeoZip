@@ -1265,6 +1265,59 @@ public enum ArchiveEngine {
         return singleFolderName
     }
 
+    public static func makeStagingDirectory(appropriateFor destinationURL: URL) throws -> URL {
+        let fm = FileManager.default
+        if let replacementDir = try? fm.url(
+            for: .itemReplacementDirectory,
+            in: .userDomainMask,
+            appropriateFor: destinationURL,
+            create: true
+        ) {
+            return replacementDir
+        }
+        var isDir: ObjCBool = false
+        let baseDir: URL
+        if fm.fileExists(atPath: destinationURL.path, isDirectory: &isDir), isDir.boolValue {
+            baseDir = destinationURL
+        } else {
+            baseDir = destinationURL.deletingLastPathComponent()
+        }
+        let fallback = baseDir.appendingPathComponent(".NeoZip-stage-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: fallback, withIntermediateDirectories: true)
+        return fallback
+    }
+
+    /// Atomically replaces `desiredURL` with `sourceURL` so the original item is never lost on failure (including on iCloud Drive).
+    public static func replaceItemSafely(at desiredURL: URL, with sourceURL: URL) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: desiredURL.path) {
+            try fm.moveItem(at: sourceURL, to: desiredURL)
+            return
+        }
+        do {
+            _ = try fm.replaceItemAt(
+                desiredURL,
+                withItemAt: sourceURL,
+                backupItemName: nil,
+                options: [.usingNewMetadataOnly]
+            )
+            return
+        } catch {
+            // Fallback for cross-type replacement (e.g. file <-> directory) or non-standard volumes:
+            // move existing item aside first and restore it if moving the new item fails.
+            let parentDir = desiredURL.deletingLastPathComponent()
+            let backupURL = parentDir.appendingPathComponent(".NeoZip-bak-\(UUID().uuidString)")
+            try fm.moveItem(at: desiredURL, to: backupURL)
+            do {
+                try fm.moveItem(at: sourceURL, to: desiredURL)
+                try? fm.removeItem(at: backupURL)
+            } catch let moveError {
+                try? fm.moveItem(at: backupURL, to: desiredURL)
+                throw moveError
+            }
+        }
+    }
+
     @discardableResult
     public static func extractAllSmart(
         archiveURL: URL,
@@ -1273,9 +1326,11 @@ public enum ArchiveEngine {
         onConflict: ((URL) -> ExtractionConflictResolution)? = nil
     ) throws -> URL? {
         let fm = FileManager.default
-        let stageDir = parentDir.appendingPathComponent(".NeoZip-stage-\(UUID().uuidString)")
+        let stageRoot = try makeStagingDirectory(appropriateFor: parentDir)
+        defer { try? fm.removeItem(at: stageRoot) }
+
+        let stageDir = stageRoot.appendingPathComponent(baseFolderName(for: archiveURL), isDirectory: true)
         try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: stageDir) }
 
         try extractAll(
             archiveURL: archiveURL,
@@ -1320,8 +1375,7 @@ public enum ArchiveEngine {
             try fm.moveItem(at: payloadURL, to: uniqueURL)
             return uniqueURL
         case .replace:
-            try fm.removeItem(at: desiredURL)
-            try fm.moveItem(at: payloadURL, to: desiredURL)
+            try replaceItemSafely(at: desiredURL, with: payloadURL)
             return desiredURL
         }
     }
@@ -1382,18 +1436,12 @@ public enum ArchiveEngine {
                 throw error
             }
         case .replace:
-            let tempURL = parentDir.appendingPathComponent(".NeoZip-tmp-\(UUID().uuidString)")
-            do {
-                try performExtract(tempURL)
-                if fm.fileExists(atPath: desiredURL.path) {
-                    try fm.removeItem(at: desiredURL)
-                }
-                try fm.moveItem(at: tempURL, to: desiredURL)
-                return desiredURL
-            } catch {
-                try? fm.removeItem(at: tempURL)
-                throw error
-            }
+            let stageRoot = try makeStagingDirectory(appropriateFor: desiredURL)
+            defer { try? fm.removeItem(at: stageRoot) }
+            let tempURL = stageRoot.appendingPathComponent(desiredURL.lastPathComponent)
+            try performExtract(tempURL)
+            try replaceItemSafely(at: desiredURL, with: tempURL)
+            return desiredURL
         }
     }
 

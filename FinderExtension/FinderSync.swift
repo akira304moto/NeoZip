@@ -1,86 +1,73 @@
 import Cocoa
 import FinderSync
 
+@objc(NeoZipFinderSync)
 final class NeoZipFinderSync: FIFinderSync {
+    private let archiveExtensions: Set<String> = ArchiveFormats.standardExtensions.union(["jar", "apk", "ipa", "war"])
+
     override init() {
         super.init()
-        let controller = FIFinderSyncController.default()
-        var urls: Set<URL> = [URL(fileURLWithPath: "/")]
-        if let home = FileManager.default.homeDirectoryForCurrentUser as URL? {
-            urls.insert(home)
-            urls.insert(home.appendingPathComponent("Desktop"))
-            urls.insert(home.appendingPathComponent("Downloads"))
-            urls.insert(home.appendingPathComponent("Documents"))
-        }
-        controller.directoryURLs = urls
+        FIFinderSyncController.default().directoryURLs = [URL(fileURLWithPath: "/")]
     }
 
     override func menu(for menuKind: FIMenuKind) -> NSMenu? {
-        guard menuKind == .contextualMenuForItems || menuKind == .toolbarItemMenu else {
+        guard menuKind == .contextualMenuForItems else { return nil }
+        guard let items = FIFinderSyncController.default().selectedItemURLs(), !items.isEmpty else {
             return nil
         }
 
-        let selectedURLs = FIFinderSyncController.default().selectedItemURLs() ?? []
-        guard !selectedURLs.isEmpty else { return nil }
-
-        let allAreArchives = selectedURLs.allSatisfy { url in
-            var isDir: ObjCBool = false
-            let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-            if exists && isDir.boolValue { return false }
-            return ArchiveFormats.isSupportedArchive(url: url)
-        }
-
-        let isCN = ArchiveLocalizationBase.isChinese
+        let isChinese = ArchiveLocalizationBase.isChinese
         let menu = NSMenu(title: "NeoZip")
-
-        if allAreArchives {
-            let openItem = NSMenuItem(
-                title: isCN ? "使用 NeoZip 浏览内容" : "Browse with NeoZip",
-                action: #selector(openWithNeoZip(_:)),
-                keyEquivalent: ""
-            )
-            openItem.target = self
-            menu.addItem(openItem)
-
-            let extractHereItem = NSMenuItem(
-                title: isCN ? "解压到当前文件夹" : "Extract Here with NeoZip",
-                action: #selector(extractHereAction(_:)),
-                keyEquivalent: ""
-            )
-            extractHereItem.target = self
-            menu.addItem(extractHereItem)
-        } else {
-            let compressItem = NSMenuItem(
-                title: isCN ? "使用 NeoZip 压缩…" : "Compress with NeoZip…",
-                action: #selector(compressAction(_:)),
-                keyEquivalent: ""
-            )
-            compressItem.target = self
-            menu.addItem(compressItem)
+        let allArchives = items.allSatisfy { url in
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                return false
+            }
+            return archiveExtensions.contains(url.pathExtension.lowercased())
         }
+
+        if allArchives {
+            let extractItem = NSMenuItem(
+                title: isChinese ? "使用 NeoZip 解压到当前文件夹" : "Extract Here with NeoZip",
+                action: #selector(extractSelected),
+                keyEquivalent: ""
+            )
+            extractItem.image = NSImage(systemSymbolName: "archivebox", accessibilityDescription: nil)
+            menu.addItem(extractItem)
+        }
+
+        let compressTitle: String
+        if items.count == 1 {
+            let name = items[0].lastPathComponent
+            compressTitle = isChinese ? "使用 NeoZip 压缩「\(name)」…" : "Compress \"\(name)\"…"
+        } else {
+            compressTitle = isChinese ? "使用 NeoZip 压缩 \(items.count) 个项目…" : "Compress \(items.count) Items…"
+        }
+        let compressItem = NSMenuItem(title: compressTitle, action: #selector(compressSelected), keyEquivalent: "")
+        compressItem.image = NSImage(systemSymbolName: "doc.zipper", accessibilityDescription: nil)
+        menu.addItem(compressItem)
 
         return menu
     }
 
-    @objc private func openWithNeoZip(_ sender: AnyObject?) {
-        launchNeoZip(action: "open", urls: FIFinderSyncController.default().selectedItemURLs() ?? [])
+    @objc private func extractSelected() {
+        sendAction("extract", activates: false)
     }
 
-    @objc private func extractHereAction(_ sender: AnyObject?) {
-        launchNeoZip(action: "extract", urls: FIFinderSyncController.default().selectedItemURLs() ?? [])
+    @objc private func compressSelected() {
+        sendAction("compress", activates: true)
     }
 
-    @objc private func compressAction(_ sender: AnyObject?) {
-        launchNeoZip(action: "compress", urls: FIFinderSyncController.default().selectedItemURLs() ?? [])
-    }
-
-    private func launchNeoZip(action: String, urls: [URL]) {
-        guard !urls.isEmpty else { return }
+    private func sendAction(_ action: String, activates: Bool) {
+        guard let items = FIFinderSyncController.default().selectedItemURLs(), !items.isEmpty else { return }
         var comps = URLComponents()
         comps.scheme = "neozip"
         comps.host = action
-        comps.queryItems = urls.map { URLQueryItem(name: "path", value: $0.path) }
-        guard let deepLink = comps.url else { return }
-        NSWorkspace.shared.open(deepLink)
+        comps.queryItems = items.map { URLQueryItem(name: "path", value: $0.path) }
+        guard let url = comps.url else { return }
+
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = activates
+        NSWorkspace.shared.open(url, configuration: config, completionHandler: nil)
     }
 }
