@@ -24,6 +24,7 @@ final class NeoZipFinderSync: FIFinderSync {
                 return false
             }
             return archiveExtensions.contains(url.pathExtension.lowercased())
+                || ArchiveFormats.isNumericSplitVolume(url: url)
         }
 
         if allArchives {
@@ -38,8 +39,7 @@ final class NeoZipFinderSync: FIFinderSync {
 
         let compressTitle: String
         if items.count == 1 {
-            let name = items[0].lastPathComponent
-            compressTitle = isChinese ? "使用 NeoZip 压缩「\(name)」…" : "Compress \"\(name)\"…"
+            compressTitle = isChinese ? "使用 NeoZip 压缩…" : "Compress with NeoZip…"
         } else {
             compressTitle = isChinese ? "使用 NeoZip 压缩 \(items.count) 个项目…" : "Compress \(items.count) Items…"
         }

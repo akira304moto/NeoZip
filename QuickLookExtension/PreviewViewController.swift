@@ -443,7 +443,8 @@ final class PreviewViewController: NSViewController, QLPreviewingController, NSO
             archiveSize: result.archiveFileSize,
             originalSize: result.totalUncompressedSize,
             fileCount: result.fileCount,
-            folderCount: result.folderCount
+            folderCount: result.folderCount,
+            volumeCount: result.volumeCount
         )
         statusLabel.attributedStringValue = baseSummaryAttributed
         updateExtractButtonsForSelection()

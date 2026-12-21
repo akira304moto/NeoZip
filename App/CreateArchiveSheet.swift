@@ -2,7 +2,7 @@ import AppKit
 
 final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate {
     private let sourceURLs: [URL]
-    private let onCreated: ((URL) -> Void)?
+    private let onCreated: (([URL]) -> Void)?
     private var onClose: ((CreateArchiveWindowController) -> Void)?
 
     private let nameField = NSTextField()
@@ -12,6 +12,9 @@ final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate 
     private let customContainer = NSView()
     private let formatPopup = NSPopUpButton()
     private let levelPopup = NSPopUpButton()
+    private let splitPopup = NSPopUpButton()
+    private let customSplitField = NSTextField()
+    private let customSplitUnitLabel = NSTextField(labelWithString: "MB")
     private let pwdField = NSSecureTextField()
     private let excludeCheckbox = NSButton(
         checkboxWithTitle: ArchiveLocalization.isChinese
@@ -25,7 +28,18 @@ final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate 
 
     private var customHeightConstraint: NSLayoutConstraint?
 
-    init(sourceURLs: [URL], onCreated: ((URL) -> Void)? = nil, onClose: ((CreateArchiveWindowController) -> Void)? = nil) {
+    private static let splitPresetBytes: [Int64?] = [
+        nil,
+        10 * 1024 * 1024,
+        50 * 1024 * 1024,
+        100 * 1024 * 1024,
+        500 * 1024 * 1024,
+        1024 * 1024 * 1024,
+        4 * 1024 * 1024 * 1024,
+        -1 // Custom MB
+    ]
+
+    init(sourceURLs: [URL], onCreated: (([URL]) -> Void)? = nil, onClose: ((CreateArchiveWindowController) -> Void)? = nil) {
         self.sourceURLs = sourceURLs
         self.onCreated = onCreated
         self.onClose = onClose
@@ -141,6 +155,43 @@ final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate 
         for lvl in CompressionLevel.allCases { levelPopup.addItem(withTitle: lvl.displayName) }
         levelPopup.selectItem(at: 1)
 
+        let splitLabel = NSTextField(labelWithString: isCN ? "分卷大小" : "Split")
+        splitLabel.translatesAutoresizingMaskIntoConstraints = false
+        splitLabel.font = NSFont.systemFont(ofSize: 13)
+
+        splitPopup.translatesAutoresizingMaskIntoConstraints = false
+        let splitTitles = [
+            isCN ? "不分卷" : "None",
+            "10 MB",
+            "50 MB",
+            "100 MB",
+            "500 MB",
+            "1 GB",
+            "4 GB",
+            isCN ? "自定义 (MB)…" : "Custom (MB)…"
+        ]
+        for title in splitTitles { splitPopup.addItem(withTitle: title) }
+        splitPopup.selectItem(at: 0)
+        splitPopup.target = self
+        splitPopup.action = #selector(splitChanged)
+
+        customSplitField.translatesAutoresizingMaskIntoConstraints = false
+        customSplitField.placeholderString = "100"
+        customSplitField.stringValue = "100"
+        customSplitField.alignment = .right
+        customSplitField.isHidden = true
+
+        customSplitUnitLabel.translatesAutoresizingMaskIntoConstraints = false
+        customSplitUnitLabel.font = NSFont.systemFont(ofSize: 12.5)
+        customSplitUnitLabel.textColor = .secondaryLabelColor
+        customSplitUnitLabel.isHidden = true
+
+        let splitRowStack = NSStackView(views: [splitPopup, customSplitField, customSplitUnitLabel])
+        splitRowStack.translatesAutoresizingMaskIntoConstraints = false
+        splitRowStack.orientation = .horizontal
+        splitRowStack.alignment = .centerY
+        splitRowStack.spacing = 6
+
         let pwdLabel = NSTextField(labelWithString: isCN ? "密码" : "Password")
         pwdLabel.translatesAutoresizingMaskIntoConstraints = false
         pwdLabel.font = NSFont.systemFont(ofSize: 13)
@@ -152,6 +203,8 @@ final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate 
         customContainer.addSubview(formatPopup)
         customContainer.addSubview(levelLabel)
         customContainer.addSubview(levelPopup)
+        customContainer.addSubview(splitLabel)
+        customContainer.addSubview(splitRowStack)
         customContainer.addSubview(pwdLabel)
         customContainer.addSubview(pwdField)
 
@@ -232,7 +285,17 @@ final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate 
             levelPopup.leadingAnchor.constraint(equalTo: levelLabel.trailingAnchor, constant: 8),
             levelPopup.trailingAnchor.constraint(equalTo: customContainer.trailingAnchor),
 
-            pwdLabel.topAnchor.constraint(equalTo: levelLabel.bottomAnchor, constant: 14),
+            splitLabel.topAnchor.constraint(equalTo: levelLabel.bottomAnchor, constant: 14),
+            splitLabel.leadingAnchor.constraint(equalTo: customContainer.leadingAnchor),
+            splitLabel.widthAnchor.constraint(equalToConstant: 64),
+
+            splitRowStack.centerYAnchor.constraint(equalTo: splitLabel.centerYAnchor),
+            splitRowStack.leadingAnchor.constraint(equalTo: splitLabel.trailingAnchor, constant: 8),
+            splitRowStack.trailingAnchor.constraint(equalTo: customContainer.trailingAnchor),
+
+            customSplitField.widthAnchor.constraint(equalToConstant: 68),
+
+            pwdLabel.topAnchor.constraint(equalTo: splitLabel.bottomAnchor, constant: 14),
             pwdLabel.leadingAnchor.constraint(equalTo: customContainer.leadingAnchor),
             pwdLabel.widthAnchor.constraint(equalToConstant: 64),
 
@@ -263,6 +326,16 @@ final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate 
         updatePasswordFieldAvailability()
     }
 
+    @objc private func splitChanged() {
+        let idx = max(0, splitPopup.indexOfSelectedItem)
+        let isCustomSplit = (Self.splitPresetBytes.indices.contains(idx) && Self.splitPresetBytes[idx] == -1)
+        customSplitField.isHidden = !isCustomSplit
+        customSplitUnitLabel.isHidden = !isCustomSplit
+        if isCustomSplit {
+            window?.makeFirstResponder(customSplitField)
+        }
+    }
+
     private func updatePasswordFieldAvailability() {
         let idx = max(0, formatPopup.indexOfSelectedItem)
         let isZip = (ArchiveFormat.allCases.indices.contains(idx) && ArchiveFormat.allCases[idx] == .zip)
@@ -280,8 +353,11 @@ final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate 
         let isCN = ArchiveLocalization.isChinese
         let isCustom = (index == 2)
         customContainer.isHidden = !isCustom
-        customHeightConstraint?.constant = isCustom ? 104 : 0
-        if isCustom { updatePasswordFieldAvailability() }
+        customHeightConstraint?.constant = isCustom ? 140 : 0
+        if isCustom {
+            updatePasswordFieldAvailability()
+            splitChanged()
+        }
 
         switch index {
         case 0:
@@ -289,11 +365,11 @@ final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate 
         case 1:
             presetHintLabel.stringValue = isCN ? "7Z 格式 · LZMA2 高压缩率，体积最小" : "7Z format · LZMA2 high compression, smallest size"
         default:
-            presetHintLabel.stringValue = isCN ? "自由选择格式、压缩级别和 ZIP 密码" : "Choose format, compression level, and optional ZIP password"
+            presetHintLabel.stringValue = isCN ? "自由选择格式、压缩级别、分卷大小和 ZIP 密码" : "Choose format, level, split size, and optional ZIP password"
         }
 
         if let win = window {
-            let contentHeight: CGFloat = isCustom ? 348 : 242
+            let contentHeight: CGFloat = isCustom ? 384 : 242
             let targetHeight = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 420, height: contentHeight)).height
             var frame = win.frame
             let delta = targetHeight - frame.height
@@ -310,24 +386,66 @@ final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate 
         onClose?(self)
     }
 
+    private func uniqueSplitBaseURL(in dir: URL, baseName: String, ext: String) -> URL {
+        let fm = FileManager.default
+        let candidateName = "\(baseName).\(ext)"
+        let firstVol = ArchiveFormats.formatVolumeName(prefix: candidateName, index: 1, digitCount: 3)
+        if !fm.fileExists(atPath: dir.appendingPathComponent(candidateName).path) &&
+           !fm.fileExists(atPath: dir.appendingPathComponent(firstVol).path) {
+            return dir.appendingPathComponent(candidateName)
+        }
+        for idx in 2...999 {
+            let numbered = "\(baseName) \(idx).\(ext)"
+            let numberedFirst = ArchiveFormats.formatVolumeName(prefix: numbered, index: 1, digitCount: 3)
+            if !fm.fileExists(atPath: dir.appendingPathComponent(numbered).path) &&
+               !fm.fileExists(atPath: dir.appendingPathComponent(numberedFirst).path) {
+                return dir.appendingPathComponent(numbered)
+            }
+        }
+        return dir.appendingPathComponent("\(UUID().uuidString)-\(candidateName)")
+    }
+
     @objc private func startCompress() {
+        let isCN = ArchiveLocalization.isChinese
         let format: ArchiveFormat
         let level: CompressionLevel
         let password: String?
+        let splitSizeBytes: Int64?
 
         switch modeControl.selectedSegment {
         case 0:
             format = .zip
             level = .fast
             password = nil
+            splitSizeBytes = nil
         case 1:
             format = .sevenZip
             level = .best
             password = nil
+            splitSizeBytes = nil
         default:
             format = ArchiveFormat.allCases[max(0, formatPopup.indexOfSelectedItem)]
             level = CompressionLevel.allCases[max(0, levelPopup.indexOfSelectedItem)]
             password = (format == .zip && !pwdField.stringValue.isEmpty) ? pwdField.stringValue : nil
+            let splitIdx = max(0, splitPopup.indexOfSelectedItem)
+            if Self.splitPresetBytes.indices.contains(splitIdx), let preset = Self.splitPresetBytes[splitIdx] {
+                if preset < 0 {
+                    let rawText = customSplitField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let mb = Double(rawText), mb > 0 else {
+                        let alert = NSAlert()
+                        alert.alertStyle = .warning
+                        alert.messageText = isCN ? "分卷大小无效" : "Invalid Split Size"
+                        alert.informativeText = isCN ? "请输入大于 0 的数字（单位 MB）。" : "Please enter a positive number in MB."
+                        alert.runModal()
+                        return
+                    }
+                    splitSizeBytes = max(64 * 1024, Int64(mb * 1024 * 1024))
+                } else {
+                    splitSizeBytes = preset
+                }
+            } else {
+                splitSizeBytes = nil
+            }
         }
 
         let rawBase = nameField.stringValue
@@ -335,34 +453,40 @@ final class CreateArchiveWindowController: NSWindowController, NSWindowDelegate 
             .replacingOccurrences(of: "/", with: "-")
         let finalBase = rawBase.isEmpty ? "Archive" : rawBase
         let dir = sourceURLs[0].deletingLastPathComponent()
-        let destURL = ArchiveEngine.uniqueDestinationURL(in: dir, filename: "\(finalBase).\(format.fileExtension)")
+        let destURL: URL
+        if splitSizeBytes != nil {
+            destURL = uniqueSplitBaseURL(in: dir, baseName: finalBase, ext: format.fileExtension)
+        } else {
+            destURL = ArchiveEngine.uniqueDestinationURL(in: dir, filename: "\(finalBase).\(format.fileExtension)")
+        }
         let excludeMac = (excludeCheckbox.state == .on)
 
         compressButton.isEnabled = false
-        compressButton.title = ArchiveLocalization.isChinese ? "压缩中…" : "…"
+        compressButton.title = isCN ? "压缩中…" : "…"
 
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try ArchiveEngine.createArchive(
+                let createdURLs = try ArchiveEngine.createArchive(
                     from: self.sourceURLs,
                     to: destURL,
                     format: format,
                     level: level,
                     password: password,
-                    excludeMacMetadata: excludeMac
+                    excludeMacMetadata: excludeMac,
+                    splitSizeBytes: splitSizeBytes
                 )
                 DispatchQueue.main.async {
                     self.close()
-                    self.onCreated?(destURL)
+                    self.onCreated?(createdURLs)
                     self.onClose?(self)
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.compressButton.isEnabled = true
-                    self.compressButton.title = ArchiveLocalization.isChinese ? "开始压缩" : "Compress"
+                    self.compressButton.title = isCN ? "开始压缩" : "Compress"
                     let alert = NSAlert()
                     alert.alertStyle = .warning
-                    alert.messageText = ArchiveLocalization.isChinese ? "压缩失败" : "Compression Failed"
+                    alert.messageText = isCN ? "压缩失败" : "Compression Failed"
                     alert.informativeText = error.localizedDescription
                     alert.runModal()
                 }

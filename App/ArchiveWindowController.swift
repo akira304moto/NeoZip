@@ -93,11 +93,32 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
         if self.isEphemeralArchive {
             let dir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("NeoZip-Retained-\(UUID().uuidString)", isDirectory: true)
-            let copyURL = dir.appendingPathComponent(archiveURL.lastPathComponent)
-            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-               (try? FileManager.default.copyItem(at: archiveURL, to: copyURL)) != nil {
-                self.retainedArchiveDir = dir
-                self.retainedArchiveURL = copyURL
+            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil {
+                switch ArchiveFormats.resolveSplitVolumes(for: archiveURL) {
+                case .splitSet(let firstVol, let volumes):
+                    var allCopied = true
+                    for vol in volumes {
+                        let dest = dir.appendingPathComponent(vol.lastPathComponent)
+                        if (try? FileManager.default.copyItem(at: vol, to: dest)) == nil {
+                            allCopied = false
+                            break
+                        }
+                    }
+                    if allCopied {
+                        self.retainedArchiveDir = dir
+                        self.retainedArchiveURL = dir.appendingPathComponent(firstVol.lastPathComponent)
+                    } else {
+                        try? FileManager.default.removeItem(at: dir)
+                    }
+                case .singleFile, .missingVolumes:
+                    let copyURL = dir.appendingPathComponent(archiveURL.lastPathComponent)
+                    if (try? FileManager.default.copyItem(at: archiveURL, to: copyURL)) != nil {
+                        self.retainedArchiveDir = dir
+                        self.retainedArchiveURL = copyURL
+                    } else {
+                        try? FileManager.default.removeItem(at: dir)
+                    }
+                }
             }
         }
         let win = NSWindow(
@@ -657,7 +678,8 @@ final class ArchiveWindowController: NSWindowController, NSOutlineViewDataSource
             archiveSize: result.archiveFileSize,
             originalSize: result.totalUncompressedSize,
             fileCount: result.fileCount,
-            folderCount: result.folderCount
+            folderCount: result.folderCount,
+            volumeCount: result.volumeCount
         )
         statusLabel.attributedStringValue = baseSummaryAttributed
 

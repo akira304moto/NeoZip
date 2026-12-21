@@ -69,6 +69,13 @@ final class WelcomeWindowController: NSWindowController {
         dropZone.onFilesDropped = { [weak self] urls in
             if urls.count == 1 && ArchiveEngine.isSupportedArchive(url: urls[0]) {
                 self?.onOpenArchive?(urls[0])
+            } else if urls.count > 1 && urls.allSatisfy({ ArchiveFormats.isNumericSplitVolume(url: $0) }) {
+                let firsts = Set(urls.map { ArchiveFormats.canonicalFirstVolumeURL(for: $0).standardizedFileURL })
+                if firsts.count == 1, let first = firsts.first {
+                    self?.onOpenArchive?(first)
+                } else {
+                    self?.onCreateArchive?(urls)
+                }
             } else {
                 self?.onCreateArchive?(urls)
             }

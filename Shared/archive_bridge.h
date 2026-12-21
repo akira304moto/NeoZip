@@ -23,6 +23,11 @@ struct archive_entry;
 #define AE_IFLNK  0120000
 #define AE_IFDIR  0040000
 
+typedef ssize_t (*archive_read_callback_t)(struct archive *, void *, const void **);
+typedef int64_t (*archive_skip_callback_t)(struct archive *, void *, int64_t);
+typedef int64_t (*archive_seek_callback_t)(struct archive *, void *, int64_t, int);
+typedef int (*archive_close_callback_t)(struct archive *, void *);
+
 /* Read APIs */
 struct archive *archive_read_new(void);
 int archive_read_support_filter_all(struct archive *a);
@@ -30,6 +35,12 @@ int archive_read_support_format_all(struct archive *a);
 int archive_read_support_format_raw(struct archive *a);
 int archive_read_add_passphrase(struct archive *a, const char *passphrase);
 int archive_read_open_filename(struct archive *a, const char *filename, size_t block_size);
+int archive_read_set_read_callback(struct archive *a, archive_read_callback_t cb);
+int archive_read_set_skip_callback(struct archive *a, archive_skip_callback_t cb);
+int archive_read_set_seek_callback(struct archive *a, archive_seek_callback_t cb);
+int archive_read_set_close_callback(struct archive *a, archive_close_callback_t cb);
+int archive_read_set_callback_data(struct archive *a, void *client_data);
+int archive_read_open1(struct archive *a);
 int archive_read_next_header(struct archive *a, struct archive_entry **entry);
 ssize_t archive_read_data(struct archive *a, void *buff, size_t len);
 int archive_read_data_skip(struct archive *a);

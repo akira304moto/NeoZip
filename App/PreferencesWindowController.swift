@@ -14,7 +14,11 @@ final class PreferencesWindowController: NSWindowController {
         FileAssociationItem(title: "TAR (.tar)", utType: "public.tar-archive"),
         FileAssociationItem(title: "TAR.GZ (.tgz / .tar.gz)", utType: "org.gnu.gnu-zip-tar-archive"),
         FileAssociationItem(title: "GZ (.gz)", utType: "org.gnu.gnu-zip-archive"),
-        FileAssociationItem(title: "XZ (.xz)", utType: "org.tukaani.xz-archive")
+        FileAssociationItem(title: "XZ (.xz)", utType: "org.tukaani.xz-archive"),
+        FileAssociationItem(
+            title: ArchiveLocalization.isChinese ? "分卷压缩 (.001 / .002…)" : "Split Archives (.001 / .002…)",
+            utType: "com.local.neozip.split-archive"
+        )
     ]
 
     private var checkboxes: [NSButton] = []
@@ -35,7 +39,7 @@ final class PreferencesWindowController: NSWindowController {
     init() {
         let isCN = ArchiveLocalization.isChinese
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 476, height: 446),
+            contentRect: NSRect(x: 0, y: 0, width: 476, height: 472),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false

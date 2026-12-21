@@ -28,10 +28,10 @@ English | [中文](README_ZH.md)
 - **Compress…**: Opens a centered **New Archive** sheet with three presets:
   - **Fast**: ZIP compression for maximum speed and compatibility
   - **Small**: 7Z (LZMA2) for high compression ratio
-  - **Custom**: Choose format (ZIP / 7Z / TAR.GZ / TAR.XZ / TAR.BZ2), compression level, and optional ZIP password
+  - **Custom**: Choose format (ZIP / 7Z / TAR.GZ / TAR.XZ / TAR.BZ2), compression level, split volume size (10 MB – 4 GB or custom MB), and optional ZIP password
 
 ### 4. Preferences & Native System Integration
-- Built-in Preferences window (`⌘,`) to set NeoZip as the default handler per format or all at once, with a direct shortcut to System Extension Settings.
+- Built-in Preferences window (`⌘,`) to set NeoZip as the default handler per format (including `.001` / `.002`… split volumes) or all at once, with a direct shortcut to System Extension Settings.
 - Uses native macOS system archive document icons, atomic overwrite staging (safe on iCloud Drive), and automatic retention for archives opened from temporary folders.
 
 ## License
@@ -40,8 +40,8 @@ This project is licensed under the [GNU General Public License v3.0](LICENSE).
 
 ## Supported Formats
 
-- **Browse & Extract**: `ZIP`, `RAR` (including RAR5), `7Z`, `TAR`, `TAR.GZ / TGZ`, `TAR.BZ2 / TBZ2`, `TAR.XZ / TXZ`, `GZ`, `BZ2`, `XZ`, `LZMA`, `ZST` (including single-stream raw compressed files), `ISO`, `CAB`, `LHA`, `CPIO`, `XAR`, plus common ZIP-based containers (`JAR`, `APK`, `IPA`, `EPUB`, `DOCX`, `XLSX`, `PPTX`, `WHL`, `VSIX`, etc., registered as Alternate handlers so they never hijack existing defaults).
-- **Create**: `ZIP` (with optional AES-256 encryption via `libarchive`), `7Z` (LZMA2), `TAR.GZ`, `TAR.XZ`, `TAR.BZ2`.
+- **Browse & Extract**: `ZIP`, `RAR` (including RAR5), `7Z`, `TAR`, `TAR.GZ / TGZ`, `TAR.BZ2 / TBZ2`, `TAR.XZ / TXZ`, `GZ`, `BZ2`, `XZ`, `LZMA`, `ZST` (including single-stream raw compressed files), `ISO`, `CAB`, `LHA`, `CPIO`, `XAR`, numeric split-volume archives (`.001`, `.002`… with automatic sibling discovery, seamless virtual streaming & missing-volume checks), plus common ZIP-based containers (`JAR`, `APK`, `IPA`, `EPUB`, `DOCX`, `XLSX`, `PPTX`, `WHL`, `VSIX`, etc., registered as Alternate handlers so they never hijack existing defaults).
+- **Create**: `ZIP` (with optional AES-256 encryption via `libarchive`), `7Z` (LZMA2), `TAR.GZ`, `TAR.XZ`, `TAR.BZ2`, with optional multi-volume splitting (`.001` / `.002`…).
 - **Edit**: `ZIP` (staged add, subdirectory drop, delete, undo/redo, AES-256 password update, and atomic save via `libarchive`).
 - **Filename encodings**: Automatically scores UTF-8, GB18030, Big5, Shift-JIS, and EUC-KR filenames, filters `__MACOSX` and `.DS_Store`, and enforces canonical path traversal & symlink/hardlink containment checks on extraction.
 

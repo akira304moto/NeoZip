@@ -22,9 +22,9 @@
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.4</string>
+	<string>1.0.5</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSExtension</key>
@@ -58,6 +58,7 @@
 				<string>com.apple.bom-compressed-cpio</string>
 				<string>cx.c3.pax-archive</string>
 				<string>public.zstd-archive</string>
+				<string>com.local.neozip.split-archive</string>
 			</array>
 			<key>QLSupportsSearchableItems</key>
 			<false/>

@@ -111,9 +111,32 @@ public struct ArchiveParseResult {
     public let folderCount: Int
     public let totalUncompressedSize: Int64
     public let archiveFileSize: Int64
+    public let volumeCount: Int
     public let isMetadataEncrypted: Bool
     public let hasEncryptedEntries: Bool
     public let errorMessage: String?
+
+    public init(
+        rootNodes: [ArchiveNode],
+        fileCount: Int,
+        folderCount: Int,
+        totalUncompressedSize: Int64,
+        archiveFileSize: Int64,
+        volumeCount: Int = 1,
+        isMetadataEncrypted: Bool,
+        hasEncryptedEntries: Bool,
+        errorMessage: String?
+    ) {
+        self.rootNodes = rootNodes
+        self.fileCount = fileCount
+        self.folderCount = folderCount
+        self.totalUncompressedSize = totalUncompressedSize
+        self.archiveFileSize = archiveFileSize
+        self.volumeCount = volumeCount
+        self.isMetadataEncrypted = isMetadataEncrypted
+        self.hasEncryptedEntries = hasEncryptedEntries
+        self.errorMessage = errorMessage
+    }
 }
 
 public enum ArchiveFormat: String, CaseIterable {
@@ -206,7 +229,8 @@ public enum ArchiveLocalization {
         archiveSize: Int64,
         originalSize: Int64,
         fileCount: Int,
-        folderCount: Int
+        folderCount: Int,
+        volumeCount: Int = 1
     ) -> NSAttributedString {
         let primaryAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium),
@@ -242,8 +266,16 @@ public enum ArchiveLocalization {
         }
 
         let sizeText: String = {
-            guard originalSize > 0 else { return archiveStr }
-            return isChinese ? "\(archiveStr)（原文件 \(originalStr)）" : "\(archiveStr) (Original \(originalStr))"
+            var details: [String] = []
+            if volumeCount > 1 {
+                details.append(isChinese ? "\(volumeCount) 个分卷" : "\(volumeCount) volumes")
+            }
+            if originalSize > 0 {
+                details.append(isChinese ? "原文件 \(originalStr)" : "Original \(originalStr)")
+            }
+            guard !details.isEmpty else { return archiveStr }
+            let joined = details.joined(separator: isChinese ? "，" : ", ")
+            return isChinese ? "\(archiveStr)（\(joined)）" : "\(archiveStr) (\(joined))"
         }()
         let out = NSMutableAttributedString(string: countText, attributes: primaryAttrs)
         out.append(NSAttributedString(string: "   |   ", attributes: sepAttrs))
@@ -540,21 +572,271 @@ public enum ArchiveEngine {
             || msg.contains("密码")
     }
 
+    // MARK: - Split Volume Virtual Reader
+
+    private final class SplitVolumeReader {
+        struct VolumeEntry {
+            let url: URL
+            let startOffset: Int64
+            let size: Int64
+        }
+
+        static let chunkSize = 65_536
+        let volumes: [VolumeEntry]
+        let totalSize: Int64
+        var volumeCount: Int { volumes.count }
+
+        private var position: Int64 = 0
+        private var currentFD: Int32 = -1
+        private var currentVolumeIndex: Int = -1
+        private let buffer: UnsafeMutableRawPointer
+
+        init(volumeURLs: [URL]) throws {
+            var entries: [VolumeEntry] = []
+            var offset: Int64 = 0
+            let fm = FileManager.default
+            for volURL in volumeURLs {
+                let attrs = try fm.attributesOfItem(atPath: volURL.path)
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                entries.append(VolumeEntry(url: volURL, startOffset: offset, size: max(0, size)))
+                offset += max(0, size)
+            }
+            self.volumes = entries
+            self.totalSize = offset
+            self.buffer = UnsafeMutableRawPointer.allocate(byteCount: Self.chunkSize, alignment: 16)
+        }
+
+        deinit {
+            close()
+            buffer.deallocate()
+        }
+
+        func close() {
+            if currentFD >= 0 {
+                Darwin.close(currentFD)
+                currentFD = -1
+                currentVolumeIndex = -1
+            }
+        }
+
+        private func openVolume(at index: Int) -> Int32 {
+            if currentVolumeIndex == index && currentFD >= 0 {
+                return currentFD
+            }
+            close()
+            let fd = Darwin.open(volumes[index].url.path, O_RDONLY)
+            if fd >= 0 {
+                currentFD = fd
+                currentVolumeIndex = index
+            }
+            return fd
+        }
+
+        private func volumeIndex(forOffset offset: Int64) -> Int? {
+            guard offset >= 0 && offset < totalSize && !volumes.isEmpty else { return nil }
+            var low = 0
+            var high = volumes.count - 1
+            while low <= high {
+                let mid = low + (high - low) / 2
+                let v = volumes[mid]
+                if offset < v.startOffset {
+                    high = mid - 1
+                } else if offset >= v.startOffset + v.size {
+                    low = mid + 1
+                } else {
+                    return mid
+                }
+            }
+            return nil
+        }
+
+        func readChunk(outBuffer: UnsafeMutablePointer<UnsafeRawPointer?>?) -> Int {
+            guard position >= 0 && position < totalSize else { return 0 }
+            guard let idx = volumeIndex(forOffset: position) else { return 0 }
+            let fd = openVolume(at: idx)
+            guard fd >= 0 else { return -1 }
+            let vol = volumes[idx]
+            let localOffset = position - vol.startOffset
+            let remaining = vol.size - localOffset
+            let toRead = Int(min(Int64(Self.chunkSize), remaining))
+            guard toRead > 0 else { return 0 }
+
+            while true {
+                let n = Darwin.pread(fd, buffer, toRead, off_t(localOffset))
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 { return n }
+                position += Int64(n)
+                outBuffer?.pointee = UnsafeRawPointer(buffer)
+                return n
+            }
+        }
+
+        func skip(request: Int64) -> Int64 {
+            guard request > 0 else { return 0 }
+            let actual = min(request, max(0, totalSize - position))
+            position += actual
+            return actual
+        }
+
+        func seek(offset: Int64, whence: Int32) -> Int64 {
+            let target: Int64
+            switch whence {
+            case SEEK_SET: target = offset
+            case SEEK_CUR: target = position + offset
+            case SEEK_END: target = totalSize + offset
+            default: return Int64(ARCHIVE_FATAL)
+            }
+            guard target >= 0 else { return Int64(ARCHIVE_FATAL) }
+            position = target
+            return position
+        }
+    }
+
+    private final class ArchiveReadSession {
+        let archive: OpaquePointer
+        private let splitReader: SplitVolumeReader?
+        let totalArchiveSize: Int64
+        let volumeCount: Int
+        let canonicalURL: URL
+
+        init(
+            archive: OpaquePointer,
+            splitReader: SplitVolumeReader?,
+            totalArchiveSize: Int64,
+            volumeCount: Int,
+            canonicalURL: URL
+        ) {
+            self.archive = archive
+            self.splitReader = splitReader
+            self.totalArchiveSize = totalArchiveSize
+            self.volumeCount = volumeCount
+            self.canonicalURL = canonicalURL
+        }
+
+        deinit {
+            archive_read_free(archive)
+        }
+    }
+
+    private static let splitReadCallback: archive_read_callback_t = { _, clientData, bufferPtr in
+        guard let clientData else { return -1 }
+        let reader = Unmanaged<SplitVolumeReader>.fromOpaque(clientData).takeUnretainedValue()
+        return reader.readChunk(outBuffer: bufferPtr)
+    }
+
+    private static let splitSkipCallback: archive_skip_callback_t = { _, clientData, request in
+        guard let clientData else { return 0 }
+        let reader = Unmanaged<SplitVolumeReader>.fromOpaque(clientData).takeUnretainedValue()
+        return reader.skip(request: request)
+    }
+
+    private static let splitSeekCallback: archive_seek_callback_t = { _, clientData, offset, whence in
+        guard let clientData else { return Int64(ARCHIVE_FATAL) }
+        let reader = Unmanaged<SplitVolumeReader>.fromOpaque(clientData).takeUnretainedValue()
+        return reader.seek(offset: offset, whence: whence)
+    }
+
+    private static let splitCloseCallback: archive_close_callback_t = { _, clientData in
+        if let clientData {
+            let reader = Unmanaged<SplitVolumeReader>.fromOpaque(clientData).takeUnretainedValue()
+            reader.close()
+        }
+        return ARCHIVE_OK
+    }
+
+    private static func openArchiveForReading(
+        url: URL,
+        passphrase: String?,
+        allowRaw: Bool = true
+    ) throws -> ArchiveReadSession {
+        let resolution = ArchiveFormats.resolveSplitVolumes(for: url)
+        switch resolution {
+        case .missingVolumes(_, let missingNames):
+            let isCN = ArchiveLocalization.isChinese
+            let preview = missingNames.prefix(3).joined(separator: isCN ? "、" : ", ")
+            let suffix: String
+            if missingNames.count > 3 {
+                suffix = isCN ? " 等 \(missingNames.count) 个分卷" : " and \(missingNames.count - 3) more"
+            } else {
+                suffix = ""
+            }
+            let msg = isCN ? "缺少分卷文件：\(preview)\(suffix)" : "Missing split volume(s): \(preview)\(suffix)"
+            throw makeError(msg, code: 2)
+
+        case .singleFile(let fileURL):
+            guard let archive = archive_read_new() else {
+                throw makeError(ArchiveLocalization.isChinese ? "无法初始化解压引擎" : "Failed to create archive reader", code: 1)
+            }
+            archive_read_support_filter_all(archive)
+            archive_read_support_format_all(archive)
+            if allowRaw { archive_read_support_format_raw(archive) }
+            if let passphrase, !passphrase.isEmpty {
+                passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
+            }
+            let openResult = fileURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
+            guard openResult == ARCHIVE_OK else {
+                let errStr = archive_error_string(archive).map { String(cString: $0) }
+                archive_read_free(archive)
+                throw makeError(errStr ?? (ArchiveLocalization.isChinese ? "无法读取该压缩包" : "Unable to open archive"), code: 2)
+            }
+            let fileSize: Int64 = {
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+                   let size = attrs[.size] as? NSNumber {
+                    return size.int64Value
+                }
+                return 0
+            }()
+            return ArchiveReadSession(
+                archive: archive,
+                splitReader: nil,
+                totalArchiveSize: fileSize,
+                volumeCount: 1,
+                canonicalURL: fileURL
+            )
+
+        case .splitSet(let firstVolume, let volumes):
+            let reader = try SplitVolumeReader(volumeURLs: volumes)
+            guard let archive = archive_read_new() else {
+                throw makeError(ArchiveLocalization.isChinese ? "无法初始化解压引擎" : "Failed to create archive reader", code: 1)
+            }
+            archive_read_support_filter_all(archive)
+            archive_read_support_format_all(archive)
+            if allowRaw { archive_read_support_format_raw(archive) }
+            if let passphrase, !passphrase.isEmpty {
+                passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
+            }
+            _ = archive_read_set_read_callback(archive, splitReadCallback)
+            _ = archive_read_set_skip_callback(archive, splitSkipCallback)
+            _ = archive_read_set_seek_callback(archive, splitSeekCallback)
+            _ = archive_read_set_close_callback(archive, splitCloseCallback)
+            _ = archive_read_set_callback_data(archive, Unmanaged.passUnretained(reader).toOpaque())
+
+            let openResult = archive_read_open1(archive)
+            guard openResult == ARCHIVE_OK else {
+                let errStr = archive_error_string(archive).map { String(cString: $0) }
+                archive_read_free(archive)
+                throw makeError(errStr ?? (ArchiveLocalization.isChinese ? "无法读取该分卷压缩包" : "Unable to open split archive"), code: 2)
+            }
+            return ArchiveReadSession(
+                archive: archive,
+                splitReader: reader,
+                totalArchiveSize: reader.totalSize,
+                volumeCount: reader.volumeCount,
+                canonicalURL: firstVolume
+            )
+        }
+    }
+
     /// Probes whether `passphrase` decrypts encrypted entries without falsely accepting 0-byte files or partial truncated reads.
     public static func verifyPassphraseResult(archiveURL: URL, passphrase: String) -> PassphraseCheckResult {
         let accessed = archiveURL.startAccessingSecurityScopedResource()
         defer { if accessed { archiveURL.stopAccessingSecurityScopedResource() } }
 
-        guard let archive = archive_read_new() else { return .invalid }
-        defer { archive_read_free(archive) }
-
-        archive_read_support_filter_all(archive)
-        archive_read_support_format_all(archive)
-        archive_read_support_format_raw(archive)
-        passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
-
-        let openResult = archiveURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
-        guard openResult == ARCHIVE_OK else { return .invalid }
+        guard let session = try? openArchiveForReading(url: archiveURL, passphrase: passphrase, allowRaw: true) else {
+            return .invalid
+        }
+        defer { withExtendedLifetime(session) {} }
+        let archive = session.archive
 
         var entryPtr: OpaquePointer?
         var sawEncryptedEntry = false
@@ -620,7 +902,7 @@ public enum ArchiveEngine {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
-        let archiveFileSize: Int64 = {
+        let fallbackSize: Int64 = {
             if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                let size = attrs[.size] as? NSNumber {
                 return size.int64Value
@@ -628,35 +910,22 @@ public enum ArchiveEngine {
             return 0
         }()
 
-        guard let archive = archive_read_new() else {
+        let session: ArchiveReadSession
+        do {
+            session = try openArchiveForReading(url: url, passphrase: passphrase, allowRaw: true)
+        } catch {
             return ArchiveParseResult(
                 rootNodes: [], fileCount: 0, folderCount: 0,
-                totalUncompressedSize: 0, archiveFileSize: archiveFileSize,
+                totalUncompressedSize: 0, archiveFileSize: fallbackSize,
+                volumeCount: 1,
                 isMetadataEncrypted: false, hasEncryptedEntries: false,
-                errorMessage: ArchiveLocalization.isChinese ? "无法初始化解压引擎" : "Failed to initialize archive reader"
+                errorMessage: error.localizedDescription
             )
         }
-        defer { archive_read_free(archive) }
-
-        archive_read_support_filter_all(archive)
-        archive_read_support_format_all(archive)
-        archive_read_support_format_raw(archive)
-        if let passphrase, !passphrase.isEmpty {
-            passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
-        }
-
-        let openResult = url.path.withCString { cPath in
-            archive_read_open_filename(archive, cPath, 65_536)
-        }
-        if openResult != ARCHIVE_OK {
-            let errStr = archive_error_string(archive).map { String(cString: $0) }
-            return ArchiveParseResult(
-                rootNodes: [], fileCount: 0, folderCount: 0,
-                totalUncompressedSize: 0, archiveFileSize: archiveFileSize,
-                isMetadataEncrypted: false, hasEncryptedEntries: false,
-                errorMessage: errStr ?? (ArchiveLocalization.isChinese ? "无法读取该压缩包" : "Unable to read archive")
-            )
-        }
+        defer { withExtendedLifetime(session) {} }
+        let archive = session.archive
+        let archiveFileSize = session.totalArchiveSize
+        let volumeCount = session.volumeCount
 
         let virtualRoot = ArchiveNode(name: "", fullPath: "", isDirectory: true)
         var nodeMap: [String: ArchiveNode] = ["": virtualRoot]
@@ -760,6 +1029,7 @@ public enum ArchiveEngine {
             return ArchiveParseResult(
                 rootNodes: [], fileCount: 0, folderCount: 0,
                 totalUncompressedSize: 0, archiveFileSize: archiveFileSize,
+                volumeCount: volumeCount,
                 isMetadataEncrypted: true, hasEncryptedEntries: true,
                 errorMessage: ArchiveLocalization.encryptedArchive
             )
@@ -775,6 +1045,7 @@ public enum ArchiveEngine {
             folderCount: folderCount,
             totalUncompressedSize: totalSize,
             archiveFileSize: archiveFileSize,
+            volumeCount: volumeCount,
             isMetadataEncrypted: isMetadataEncrypted,
             hasEncryptedEntries: hasEncryptedEntries,
             errorMessage: virtualRoot.children.isEmpty ? lastError : nil
@@ -807,22 +1078,9 @@ public enum ArchiveEngine {
         let targetPath = cleanNodeClass.path
         let targetPrefix = targetPath + "/"
 
-        guard let archive = archive_read_new() else {
-            throw makeError("Failed to create archive reader", code: 1)
-        }
-        defer { archive_read_free(archive) }
-
-        archive_read_support_filter_all(archive)
-        archive_read_support_format_all(archive)
-        archive_read_support_format_raw(archive)
-        if let passphrase, !passphrase.isEmpty {
-            passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
-        }
-
-        let openResult = archiveURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
-        guard openResult == ARCHIVE_OK else {
-            throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Unable to open archive", code: 2)
-        }
+        let session = try openArchiveForReading(url: archiveURL, passphrase: passphrase, allowRaw: true)
+        defer { withExtendedLifetime(session) {} }
+        let archive = session.archive
 
         var buffer = [UInt8](repeating: 0, count: ioBufferSize)
         var entryPtr: OpaquePointer?
@@ -960,21 +1218,9 @@ public enum ArchiveEngine {
         passphrase: String?,
         buffer: inout [UInt8]
     ) throws {
-        guard let archive = archive_read_new() else {
-            throw makeError("Failed to create archive reader", code: 1)
-        }
-        defer { archive_read_free(archive) }
-
-        archive_read_support_filter_all(archive)
-        archive_read_support_format_all(archive)
-        archive_read_support_format_raw(archive)
-        if let passphrase, !passphrase.isEmpty {
-            passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
-        }
-        let openResult = archiveURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
-        guard openResult == ARCHIVE_OK else {
-            throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Unable to open archive", code: 2)
-        }
+        let session = try openArchiveForReading(url: archiveURL, passphrase: passphrase, allowRaw: true)
+        defer { withExtendedLifetime(session) {} }
+        let archive = session.archive
 
         var entryPtr: OpaquePointer?
         while true {
@@ -1046,22 +1292,9 @@ public enum ArchiveEngine {
             }
         }
 
-        guard let archive = archive_read_new() else {
-            throw makeError("Failed to create archive reader", code: 1)
-        }
-        defer { archive_read_free(archive) }
-
-        archive_read_support_filter_all(archive)
-        archive_read_support_format_all(archive)
-        archive_read_support_format_raw(archive)
-        if let passphrase, !passphrase.isEmpty {
-            passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
-        }
-
-        let openResult = archiveURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
-        guard openResult == ARCHIVE_OK else {
-            throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Unable to open archive", code: 2)
-        }
+        let session = try openArchiveForReading(url: archiveURL, passphrase: passphrase, allowRaw: true)
+        defer { withExtendedLifetime(session) {} }
+        let archive = session.archive
 
         var buffer = [UInt8](repeating: 0, count: ioBufferSize)
         var entryPtr: OpaquePointer?
@@ -1194,22 +1427,9 @@ public enum ArchiveEngine {
         let accessed = archiveURL.startAccessingSecurityScopedResource()
         defer { if accessed { archiveURL.stopAccessingSecurityScopedResource() } }
 
-        guard let archive = archive_read_new() else {
-            throw makeError("Failed to create archive reader", code: 1)
-        }
-        defer { archive_read_free(archive) }
-
-        archive_read_support_filter_all(archive)
-        archive_read_support_format_all(archive)
-        archive_read_support_format_raw(archive)
-        if let passphrase, !passphrase.isEmpty {
-            passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
-        }
-
-        let openResult = archiveURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
-        guard openResult == ARCHIVE_OK else {
-            throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Unable to open archive", code: 2)
-        }
+        let session = try openArchiveForReading(url: archiveURL, passphrase: passphrase, allowRaw: true)
+        defer { withExtendedLifetime(session) {} }
+        let archive = session.archive
 
         var singleFolderName: String?
         var entryPtr: OpaquePointer?
@@ -1454,22 +1674,9 @@ public enum ArchiveEngine {
         let accessed = archiveURL.startAccessingSecurityScopedResource()
         defer { if accessed { archiveURL.stopAccessingSecurityScopedResource() } }
 
-        guard let archive = archive_read_new() else {
-            throw makeError("Failed to create archive reader", code: 1)
-        }
-        defer { archive_read_free(archive) }
-
-        archive_read_support_filter_all(archive)
-        archive_read_support_format_all(archive)
-        archive_read_support_format_raw(archive)
-        if let passphrase, !passphrase.isEmpty {
-            passphrase.withCString { _ = archive_read_add_passphrase(archive, $0) }
-        }
-
-        let openResult = archiveURL.path.withCString { archive_read_open_filename(archive, $0, 65_536) }
-        guard openResult == ARCHIVE_OK else {
-            throw makeError(archive_error_string(archive).map { String(cString: $0) } ?? "Unable to open archive", code: 2)
-        }
+        let session = try openArchiveForReading(url: archiveURL, passphrase: passphrase, allowRaw: true)
+        defer { withExtendedLifetime(session) {} }
+        let archive = session.archive
 
         let fm = FileManager.default
         try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
@@ -1583,31 +1790,47 @@ public enum ArchiveEngine {
 
     // MARK: - Create & Edit (In-Process libarchive + Safe bsdtar 7z)
 
+    @discardableResult
     public static func createArchive(
         from sourceURLs: [URL],
         to destinationURL: URL,
         format: ArchiveFormat,
         level: CompressionLevel = .normal,
         password: String? = nil,
-        excludeMacMetadata: Bool = true
-    ) throws {
+        excludeMacMetadata: Bool = true,
+        splitSizeBytes: Int64? = nil
+    ) throws -> [URL] {
         guard !sourceURLs.isEmpty else {
             throw makeError("No files selected", code: 10)
-        }
-
-        if format == .sevenZip {
-            try createSevenZipViaBsdtar(
-                from: sourceURLs,
-                to: destinationURL,
-                level: level,
-                excludeMacMetadata: excludeMacMetadata
-            )
-            return
         }
 
         let fm = FileManager.default
         let parentDir = destinationURL.deletingLastPathComponent()
         try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        let shouldSplit = (splitSizeBytes ?? 0) > 0
+
+        if format == .sevenZip {
+            if shouldSplit, let volumeSize = splitSizeBytes {
+                let tempURL = parentDir.appendingPathComponent(".NeoZip-create-\(UUID().uuidString).7z")
+                defer { try? fm.removeItem(at: tempURL) }
+                try createSevenZipViaBsdtar(
+                    from: sourceURLs,
+                    to: tempURL,
+                    level: level,
+                    excludeMacMetadata: excludeMacMetadata
+                )
+                return try splitArchiveFile(from: tempURL, destinationBaseURL: destinationURL, volumeSize: volumeSize)
+            } else {
+                try createSevenZipViaBsdtar(
+                    from: sourceURLs,
+                    to: destinationURL,
+                    level: level,
+                    excludeMacMetadata: excludeMacMetadata
+                )
+                return [destinationURL]
+            }
+        }
+
         let tempURL = parentDir.appendingPathComponent(".NeoZip-create-\(UUID().uuidString).tmp")
         defer { try? fm.removeItem(at: tempURL) }
 
@@ -1651,11 +1874,86 @@ public enum ArchiveEngine {
         }
         closed = true
 
+        if shouldSplit, let volumeSize = splitSizeBytes {
+            return try splitArchiveFile(from: tempURL, destinationBaseURL: destinationURL, volumeSize: volumeSize)
+        }
+
         if fm.fileExists(atPath: destinationURL.path) {
             _ = try fm.replaceItemAt(destinationURL, withItemAt: tempURL)
         } else {
             try fm.moveItem(at: tempURL, to: destinationURL)
         }
+        return [destinationURL]
+    }
+
+    private static func splitArchiveFile(
+        from sourceFileURL: URL,
+        destinationBaseURL: URL,
+        volumeSize: Int64
+    ) throws -> [URL] {
+        guard volumeSize > 0 else { return [destinationBaseURL] }
+        let fm = FileManager.default
+        let attrs = try fm.attributesOfItem(atPath: sourceFileURL.path)
+        let totalSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+
+        let volumeCount = max(1, Int((totalSize + volumeSize - 1) / volumeSize))
+        let digitCount = max(3, String(volumeCount).count)
+        let parentDir = destinationBaseURL.deletingLastPathComponent()
+        let basePrefix = destinationBaseURL.lastPathComponent
+
+        let inFD = Darwin.open(sourceFileURL.path, O_RDONLY)
+        guard inFD >= 0 else {
+            throw makeError("Cannot open temporary archive for splitting: \(String(cString: strerror(errno)))", code: 28)
+        }
+        defer { Darwin.close(inFD) }
+
+        var buffer = [UInt8](repeating: 0, count: ioBufferSize)
+        var createdURLs: [URL] = []
+
+        do {
+            for volIdx in 1...volumeCount {
+                let volName = ArchiveFormats.formatVolumeName(prefix: basePrefix, index: volIdx, digitCount: digitCount)
+                let volURL = parentDir.appendingPathComponent(volName)
+                _ = unlink(volURL.path)
+                let outFD = Darwin.open(volURL.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o644)
+                guard outFD >= 0 else {
+                    throw makeError("Cannot create split volume \(volName): \(String(cString: strerror(errno)))", code: 29)
+                }
+                defer { Darwin.close(outFD) }
+                createdURLs.append(volURL)
+
+                var remaining = volumeSize
+                while remaining > 0 {
+                    let toRead = Int(min(Int64(buffer.count), remaining))
+                    let n = buffer.withUnsafeMutableBytes { ptr in
+                        Darwin.read(inFD, ptr.baseAddress, toRead)
+                    }
+                    if n == 0 { break }
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw makeError("Read error while splitting: \(String(cString: strerror(errno)))", code: 30)
+                    }
+                    var writtenTotal = 0
+                    while writtenTotal < n {
+                        let w = buffer.withUnsafeBytes { rawPtr -> Int in
+                            guard let base = rawPtr.baseAddress else { return -1 }
+                            return Darwin.write(outFD, base.advanced(by: writtenTotal), n - writtenTotal)
+                        }
+                        if w < 0 {
+                            if errno == EINTR { continue }
+                            throw makeError("Write error on \(volName): \(String(cString: strerror(errno)))", code: 31)
+                        }
+                        writtenTotal += w
+                    }
+                    remaining -= Int64(n)
+                }
+            }
+        } catch {
+            for url in createdURLs { try? fm.removeItem(at: url) }
+            throw error
+        }
+
+        return createdURLs
     }
 
     public static func applyZipChanges(
@@ -2066,20 +2364,9 @@ public enum ArchiveEngine {
         buffer: inout [UInt8],
         shouldSkipPath: (String) -> Bool
     ) throws -> Int {
-        guard let reader = archive_read_new() else {
-            throw makeError("archive_read_new failed", code: 1)
-        }
-        defer { archive_read_free(reader) }
-
-        archive_read_support_filter_all(reader)
-        archive_read_support_format_all(reader)
-        if let pp = readPassphrase, !pp.isEmpty {
-            pp.withCString { _ = archive_read_add_passphrase(reader, $0) }
-        }
-        let openRC = sourceURL.path.withCString { archive_read_open_filename(reader, $0, 65_536) }
-        guard openRC == ARCHIVE_OK else {
-            throw makeError(archive_error_string(reader).map { String(cString: $0) } ?? "Unable to open archive", code: 2)
-        }
+        let session = try openArchiveForReading(url: sourceURL, passphrase: readPassphrase, allowRaw: false)
+        defer { withExtendedLifetime(session) {} }
+        let reader = session.archive
 
         var copiedCount = 0
         var entryPtr: OpaquePointer?
@@ -2678,8 +2965,7 @@ public enum ArchiveEngine {
                 fileCount += 1
                 subFiles += 1
                 totalSize += child.size
-                let ext = (child.name as NSString).pathExtension.lowercased()
-                let isComp = ArchiveFormats.supportedExtensions.contains(ext) ? 1 : 0
+                let isComp = ArchiveFormats.isSupportedArchive(fileName: child.name) ? 1 : 0
                 child.compressedFileCount = isComp
                 subCompressed += isComp
             }

@@ -391,11 +391,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Core Actions
 
     private func extractArchivesToSameDir(_ archives: [URL]) {
+        var seenKeys = Set<URL>()
+        var deduplicated: [URL] = []
+        for url in archives {
+            let canonical = ArchiveFormats.canonicalFirstVolumeURL(for: url)
+            let key = canonical.resolvingSymlinksInPath().standardizedFileURL
+            if seenKeys.insert(key).inserted {
+                deduplicated.append(canonical)
+            }
+        }
+        guard !deduplicated.isEmpty else { return }
+
         activeBackgroundTasks += 1
-        let prompter = ExtractionConflictPrompter(window: nil, allowMultiple: archives.count > 1)
+        let prompter = ExtractionConflictPrompter(window: nil, allowMultiple: deduplicated.count > 1)
         DispatchQueue.global(qos: .userInitiated).async {
             var failedArchives: [URL] = []
-            for archiveURL in archives {
+            for archiveURL in deduplicated {
                 let sameDir = archiveURL.deletingLastPathComponent()
                 do {
                     try ArchiveEngine.extractAllSmart(
@@ -467,17 +478,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func canonicalArchiveKey(for url: URL) -> URL {
-        url.resolvingSymlinksInPath().standardizedFileURL
+        ArchiveFormats.canonicalFirstVolumeURL(for: url).resolvingSymlinksInPath().standardizedFileURL
     }
 
     func openArchiveWindow(for url: URL) {
-        let key = canonicalArchiveKey(for: url)
+        let canonicalURL = ArchiveFormats.canonicalFirstVolumeURL(for: url)
+        let key = canonicalURL.resolvingSymlinksInPath().standardizedFileURL
         if let existing = archiveControllers[key] {
             existing.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let wc = ArchiveWindowController(archiveURL: url)
+        let wc = ArchiveWindowController(archiveURL: canonicalURL)
         wc.onClose = { [weak self] closed in
             self?.archiveControllers.removeValue(forKey: key)
         }
@@ -490,8 +502,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !urls.isEmpty else { return }
         let ctrl = CreateArchiveWindowController(
             sourceURLs: urls,
-            onCreated: { createdURL in
-                NSWorkspace.shared.activateFileViewerSelecting([createdURL])
+            onCreated: { createdURLs in
+                if !createdURLs.isEmpty {
+                    NSWorkspace.shared.activateFileViewerSelecting(createdURLs)
+                }
             },
             onClose: { [weak self] closed in
                 self?.createControllers.removeAll { $0 === closed }
